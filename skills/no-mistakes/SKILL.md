@@ -131,9 +131,15 @@ A NEW run first passes a pre-run check (`no-mistakes axi triage` shows it, with 
 `--skip` that fits the change). `axi run` exits 3 with `verdict: stop` when new runs are
 on hold, the branch conflicts with another branch of the project in validation,
 two other branches of the project are in validation, a small change has a
-sibling branch in validation, or a pool of 3+ separate fix commits is over 1,000
+sibling branch in validation, a pool of 3+ separate fix commits is over 1,000
 production lines (generated code, fixtures, spec or registry JSON, lockfiles,
-tests and docs never count, and one coherent change is never stopped or split for its size). Its `review:` line says which first review the change
+tests and docs never count, and one coherent change is never stopped or split for its size),
+or a held fix fits the branch (`held-sibling`: fold that branch in). To park a
+small fix for a later run of the project instead of running it alone, use
+`no-mistakes axi triage --hold` (starts no run; `--release` undoes it, and the hold drops
+out when the branch enters validation or merges); `held:` lists the fixes waiting,
+`hold overdue` marks one held past `bundle_hold_max` (default 4h), and
+`axi triage --holds` lists every hold on the machine. Its `review:` line says which first review the change
 gets (cheap: 300 production lines or fewer, no risk path; strong otherwise)
 and the room left; its `notes:` are advice and never stop a run. Do not
 work around a stop: report its lines to whoever asked for the run. Only when they give a reason, pass

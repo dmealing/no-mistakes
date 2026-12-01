@@ -480,7 +480,7 @@ func runAxiRunWithLaunchProof(cmd *cobra.Command, autoYes bool, skipSteps []type
 		}
 	}
 	if newRunCheck != nil {
-		recordTriageOverride(cmd, env, newRunCheck, runID)
+		recordNewRunTriage(cmd, env, newRunCheck, runID)
 	}
 	if launchReceipt != nil {
 		emitLaunchReceipt(cmd, *launchReceipt)

@@ -33,6 +33,10 @@ const (
 	// production lines. A large coherent change (fewer fix commits) is never
 	// stopped for its size.
 	RuleBundleOverLimit Rule = "bundle-over-limit"
+	// RuleHeldSibling: a fix held with `axi triage --hold` fits this branch
+	// (a top-level directory in common, the same review class, and their
+	// combined size inside that class's limit): fold it into this run.
+	RuleHeldSibling Rule = "held-sibling"
 )
 
 // Bundle-shape thresholds. A note never stops a run; only bundle-over-limit
@@ -83,6 +87,13 @@ type Input struct {
 	// Base is the commit or ref the change is measured from; empty leaves
 	// the change unclassified (and the small-change rule unapplied).
 	Base string
+	// BaseRef is the ref the base branch is read from (origin/main); a
+	// held fix of this project whose head is already in it has merged.
+	BaseRef string
+	// TierFor is the effective tier of the change (the repository's own
+	// script, a risk-path lift); nil uses the built-in Change.Tier. The
+	// review class the hold list matches on follows from it.
+	TierFor func(Change) Tier
 	// Paths, DB and Repo locate the run database and this checkout's
 	// registration. DB nil skips every in-validation rule; Repo may be nil
 	// for an unregistered checkout, which then matches by ProjectKey only.
@@ -105,6 +116,21 @@ type Result struct {
 	ConflictsErr error
 	Stops        []Stop
 	Notes        []Note
+	// Tier and Review are the change's effective tier and review class
+	// (set when Change is).
+	Tier   Tier
+	Review ReviewClass
+	// Held are the other branches of this project held with
+	// `axi triage --hold`, oldest first; OwnHold is this branch's own hold;
+	// Fitting are the held fixes that fit this branch together, picked
+	// oldest first while this branch plus the fixes picked so far stay
+	// inside the class limit (HoldFits); Folded are the held fixes whose
+	// head is already in this branch, which drop out when its run starts.
+	Held    []BundleHold
+	OwnHold *BundleHold
+	Fitting []BundleHold
+	Folded  []BundleHold
+	HeldErr error
 }
 
 // Overridable reports whether every stop may be overridden with a reason.
@@ -127,8 +153,9 @@ func (r Result) StopRules() []string {
 }
 
 // Check gathers the facts that decide whether a new run may start and applies
-// the stop rules. It only reads: the hold file, the run database, and git
-// (test merges write their objects to a throwaway directory). An error
+// the stop rules. It reads the hold file, the hold list, the run database,
+// and git (test merges write their objects to a throwaway directory); its one
+// write drops the hold-list entries that have dropped out (LiveBundleHolds). An error
 // reading one fact is recorded on the result and that rule is not applied;
 // the run is never stopped on a fact that could not be read, except the hold,
 // which fails closed.
@@ -151,6 +178,42 @@ func Check(ctx context.Context, in Input) Result {
 			}
 		}
 		res.ChangeErr = err
+	}
+	if res.Change != nil {
+		res.Tier = res.Change.Tier
+		if in.TierFor != nil {
+			res.Tier = in.TierFor(*res.Change)
+		}
+		res.Review = ReviewFor(res.Tier, *res.Change)
+	}
+	if in.Paths != nil && in.ProjectKey != "" {
+		live, _, err := LiveBundleHolds(ctx, LiveHoldsOptions{Root: in.Paths.Root(), DB: in.DB, Dir: in.Dir, Key: in.ProjectKey, BaseRef: in.BaseRef, Persist: true})
+		res.HeldErr = err
+		me := ShortBranch(in.Branch)
+		for _, h := range live {
+			if h.Repository != in.ProjectKey {
+				continue
+			}
+			if h.Branch == me {
+				own := h
+				res.OwnHold = &own
+				continue
+			}
+			if h.Head != "" && in.Head != "" && isAncestor(ctx, in.Dir, h.Head, in.Head) {
+				res.Folded = append(res.Folded, h)
+				continue
+			}
+			res.Held = append(res.Held, h)
+		}
+		if c := res.Change; c != nil && len(c.Files) > 0 {
+			total := c.ProductionLines
+			for _, h := range res.Held {
+				if HoldFits(h, c.Dirs, res.Review, total) {
+					res.Fitting = append(res.Fitting, h)
+					total += h.ProductionLines
+				}
+			}
+		}
 	}
 	if in.DB != nil && in.Paths != nil {
 		res.Lanes, res.LanesErr = LanesInValidation(in.DB, in.Paths, in.ProjectKey, in.Repo, in.Branch)
@@ -179,10 +242,17 @@ func Evaluate(res Result) []Stop {
 		stops = append(stops, Stop{Rule: RuleThirdBranch, Detail: fmt.Sprintf("%d other branches of this project are in validation (%s): this would be branch %d; bundle it into one of them or wait", len(res.Lanes), laneNames(res.Lanes), len(res.Lanes)+1)})
 	}
 	if res.Change != nil && res.Change.Small() && len(res.Lanes) > 0 {
-		stops = append(stops, Stop{Rule: RuleSmallWithSibling, Detail: fmt.Sprintf("small change (%d production lines, %d or fewer) while %s of this project is in validation: ride with a sibling lane instead of a run of its own", res.Change.ProductionLines, SmallChangeLines, laneNames(res.Lanes))})
+		stops = append(stops, Stop{Rule: RuleSmallWithSibling, Detail: fmt.Sprintf("small change (%d production lines, %d or fewer) while %s of this project is in validation: hold it with `axi triage --hold`, or ride with the sibling", res.Change.ProductionLines, SmallChangeLines, laneNames(res.Lanes))})
 	}
 	if c := res.Change; c != nil && c.ProductionLines > MaxBundleLines && c.FixCommits >= fixCommitsForStop {
-		stops = append(stops, Stop{Rule: RuleBundleOverLimit, Detail: fmt.Sprintf("pool of %d separate fixes, %s production lines: pools over %s cost 1.7 times a single change that size and 22%% needed a third run; move a fix to another bundle", c.FixCommits, groupDigits(c.ProductionLines), groupDigits(MaxBundleLines))})
+		stops = append(stops, Stop{Rule: RuleBundleOverLimit, Detail: fmt.Sprintf("pool of %d separate fixes, %s production lines: pools over %s cost 1.7 times a single change that size and 22%% needed a third run; move a fix to another bundle", c.FixCommits, GroupDigits(c.ProductionLines), GroupDigits(MaxBundleLines))})
+	}
+	if len(res.Fitting) > 0 {
+		names := make([]string, 0, len(res.Fitting))
+		for _, h := range res.Fitting {
+			names = append(names, fmt.Sprintf("%s (%s lines)", h.Branch, GroupDigits(h.ProductionLines)))
+		}
+		stops = append(stops, Stop{Rule: RuleHeldSibling, Detail: fmt.Sprintf("fold %s into this run, or override", strings.Join(names, ", "))})
 	}
 	return stops
 }

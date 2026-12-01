@@ -179,7 +179,10 @@ type Change struct {
 	// FixCommits counts the non-merge commits of base..head that isPoolFix
 	// reads as a separate fix: a bundle of fixes, not one feature.
 	FixCommits int
-	Tier       Tier
+	// Dirs are the top-level directories of the counted production files
+	// (of every changed file when none counts); "." is the repository root.
+	Dirs []string
+	Tier Tier
 }
 
 // Small reports whether the change is small enough to ride with a sibling.
@@ -290,6 +293,7 @@ func DiffChange(ctx context.Context, dir, base, head string, risk []string) (Cha
 	if err != nil {
 		return c, err
 	}
+	var counted []string
 	for _, f := range production {
 		n := f.lines
 		if excluded[f.path] {
@@ -299,12 +303,17 @@ func DiffChange(ctx context.Context, dir, base, head string, risk []string) (Cha
 		} else {
 			c.ProductionFiles++
 			c.ProductionLines += n
+			counted = append(counted, f.path)
 		}
 		if matchAny(risk, f.path) {
 			c.RiskPaths = append(c.RiskPaths, f.path)
 			c.RiskLines += n
 		}
 	}
+	if len(counted) == 0 {
+		counted = c.Files
+	}
+	c.Dirs = TopDirs(counted)
 	c.Tier = Classify(c.Files, risk)
 	if len(c.RiskPaths) > 0 {
 		c.Tier = TierRisk

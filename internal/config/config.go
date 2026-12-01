@@ -64,6 +64,11 @@ const (
 	// and its monitor deliberately deduplicates unchanged poll logs).
 	DefaultStepStallTimeout = time.Hour
 
+	// DefaultBundleHoldMax is how long a fix may stay on the hold list
+	// (`axi triage --hold`) before `axi triage` and `axi status` call it
+	// overdue.
+	DefaultBundleHoldMax = 4 * time.Hour
+
 	// DefaultTestSlots is how many runs may be executing their Test step at
 	// once across all repos on the host. 0 disables the limit.
 	DefaultTestSlots = 2
@@ -242,6 +247,9 @@ type GlobalConfig struct {
 	CIMode           CIMode        `yaml:"-"`
 	StepQuietWarning time.Duration `yaml:"-"`
 	StepStallTimeout time.Duration `yaml:"-"`
+	// BundleHoldMax is the age past which a held fix is overdue; 0 never
+	// marks one overdue. Global-only: the hold list is machine-wide.
+	BundleHoldMax time.Duration `yaml:"-"`
 	// TestSlots caps how many runs may be executing their Test step at once
 	// across every repo on the host; 0 is unlimited. A parked Test step holds
 	// no slot. Global-only: it describes this machine's CPU budget, never
@@ -337,6 +345,7 @@ type globalConfigRaw struct {
 	BabysitTimeout            string                     `yaml:"babysit_timeout"`
 	StepQuietWarning          string                     `yaml:"step_quiet_warning"`
 	StepStallTimeout          string                     `yaml:"step_stall_timeout"`
+	BundleHoldMax             string                     `yaml:"bundle_hold_max"`
 	TestSlots                 *int                       `yaml:"test_slots"`
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
@@ -1788,6 +1797,12 @@ test_agent_timeout: "30m"
 # non-positive duration to disable the inactivity kill.
 step_stall_timeout: "1h"
 
+# A fix held with "no-mistakes axi triage --hold" (to ride with a later run of
+# the same project) is reported as "hold overdue" by axi triage and axi status
+# once it has been held this long. Set to "off" or any non-positive duration to
+# never mark a hold overdue.
+bundle_hold_max: "4h"
+
 # Maximum number of runs executing their Test step at the same time, across
 # every repo on this machine. A run over the limit waits for a slot (its test
 # timeouts start when it gets one) and shows as queued in axi status. A Test
@@ -2778,6 +2793,7 @@ func DefaultGlobalConfig() *GlobalConfig {
 		CIMode:                  DefaultCIMode,
 		StepQuietWarning:        DefaultStepQuietWarning,
 		StepStallTimeout:        DefaultStepStallTimeout,
+		BundleHoldMax:           DefaultBundleHoldMax,
 		TestSlots:               DefaultTestSlots,
 		AgentTimeout:            DefaultAgentTimeout,
 		ReviewAgentTimeout:      DefaultReviewAgentTimeout,
@@ -3136,11 +3152,18 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		return nil, err
 	}
 	if raw.StepStallTimeout != "" {
-		d, err := parseStepStallTimeout(raw.StepStallTimeout)
+		d, err := parseDisableableDuration("step_stall_timeout", raw.StepStallTimeout)
 		if err != nil {
 			return nil, err
 		}
 		cfg.StepStallTimeout = d
+	}
+	if raw.BundleHoldMax != "" {
+		d, err := parseDisableableDuration("bundle_hold_max", raw.BundleHoldMax)
+		if err != nil {
+			return nil, err
+		}
+		cfg.BundleHoldMax = d
 	}
 	if raw.TestSlots != nil {
 		if *raw.TestSlots < 0 {
@@ -3343,18 +3366,20 @@ func parseCITimeout(value string) (time.Duration, error) {
 	return d, nil
 }
 
-// parseStepStallTimeout interprets the step_stall_timeout config value. The
-// keywords "off"/"none"/"never"/"unlimited", or any non-positive duration,
-// disable the dead-run watchdog's inactivity kill entirely (resolved as 0);
-// otherwise the value is parsed as a Go duration.
-func parseStepStallTimeout(value string) (time.Duration, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
+// parseDisableableDuration interprets a duration setting that can be turned
+// off: the keywords "off"/"none"/"never"/"unlimited", or any non-positive
+// duration, resolve to 0; otherwise the value is parsed as a Go duration.
+// step_stall_timeout (0 disables the dead-run watchdog's inactivity kill) and
+// bundle_hold_max (0 never marks a hold overdue) share it.
+func parseDisableableDuration(name, value string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(value)
+	switch strings.ToLower(trimmed) {
 	case "unlimited", "none", "off", "never":
 		return 0, nil
 	}
-	d, err := time.ParseDuration(value)
+	d, err := time.ParseDuration(trimmed)
 	if err != nil {
-		return 0, fmt.Errorf("parse step_stall_timeout %q: %w", value, err)
+		return 0, fmt.Errorf("parse %s %q: %w", name, value, err)
 	}
 	if d <= 0 {
 		return 0, nil
