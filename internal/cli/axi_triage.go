@@ -674,8 +674,10 @@ type newRunTriage struct {
 	fields   []toon.Field
 	override *triage.OverrideRecord
 	// key and branch name this branch's hold-list entry, released once the
-	// run exists: the branch has entered validation.
+	// run exists: the branch has entered validation. folded are the held
+	// fixes already merged into this head, dropped with it.
 	key, branch string
+	folded      []triage.BundleHold
 }
 
 // checkTriageBeforeNewRun runs the same rules and reports the same tier as
@@ -746,7 +748,7 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 	}
 	facts = append(facts, triageHeldFields(res, time.Now(), holdMax)...)
 	facts = append(facts, triageNotesFields(res)...)
-	gate := &newRunTriage{key: key, branch: branch}
+	gate := &newRunTriage{key: key, branch: branch, folded: res.Folded}
 	if len(res.Stops) > 0 {
 		if reason == "" || !res.Overridable() {
 			fields := triageVerdictFields(res)
@@ -771,7 +773,8 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 }
 
 // recordNewRunTriage writes the override once the run it let start exists,
-// and takes the branch off the hold list: it has entered validation. A failed
+// and takes the branch, and every held fix folded into it, off the hold
+// list: they have entered validation. A failed
 // write is reported, not fatal: the run has already started (and a hold whose
 // branch has a newer run drops out on the next read anyway).
 func recordNewRunTriage(cmd *cobra.Command, env *axiEnv, gate *newRunTriage, runID string) {
@@ -782,6 +785,9 @@ func recordNewRunTriage(cmd *cobra.Command, env *axiEnv, gate *newRunTriage, run
 		if _, err := triage.ReleaseBundleHold(env.p.Root(), gate.key, gate.branch); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not take %s off the hold list %s: %v\n", gate.branch, triage.BundleHoldsPath(env.p.Root()), err)
 		}
+	}
+	if err := triage.DropBundleHolds(env.p.Root(), gate.folded); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not take the fixes folded into this run off the hold list %s: %v\n", triage.BundleHoldsPath(env.p.Root()), err)
 	}
 	if gate.override == nil {
 		return

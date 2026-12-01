@@ -122,10 +122,14 @@ type Result struct {
 	Review ReviewClass
 	// Held are the other branches of this project held with
 	// `axi triage --hold`, oldest first; OwnHold is this branch's own hold;
-	// Fitting are the held fixes that fit this branch (HoldFits).
+	// Fitting are the held fixes that fit this branch together, picked
+	// oldest first while this branch plus the fixes picked so far stay
+	// inside the class limit (HoldFits); Folded are the held fixes whose
+	// head is already in this branch, which drop out when its run starts.
 	Held    []BundleHold
 	OwnHold *BundleHold
 	Fitting []BundleHold
+	Folded  []BundleHold
 	HeldErr error
 }
 
@@ -195,9 +199,19 @@ func Check(ctx context.Context, in Input) Result {
 				res.OwnHold = &own
 				continue
 			}
+			if h.Head != "" && in.Head != "" && isAncestor(ctx, in.Dir, h.Head, in.Head) {
+				res.Folded = append(res.Folded, h)
+				continue
+			}
 			res.Held = append(res.Held, h)
-			if c := res.Change; c != nil && len(c.Files) > 0 && HoldFits(h, c.Dirs, res.Review, c.ProductionLines) {
-				res.Fitting = append(res.Fitting, h)
+		}
+		if c := res.Change; c != nil && len(c.Files) > 0 {
+			total := c.ProductionLines
+			for _, h := range res.Held {
+				if HoldFits(h, c.Dirs, res.Review, total) {
+					res.Fitting = append(res.Fitting, h)
+					total += h.ProductionLines
+				}
 			}
 		}
 	}

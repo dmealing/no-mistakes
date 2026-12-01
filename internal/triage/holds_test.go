@@ -37,10 +37,12 @@ func TestBundleHolds_PutReplaceRelease(t *testing.T) {
 	f.Close()
 	holds, err := ReadBundleHolds(root)
 	if err != nil || len(holds) != 2 {
-		t.Fatalf("holds = %+v, %v; want fm/b and fm/a", holds, err)
+		t.Fatalf("holds = %+v, %v; want fm/a and fm/b", holds, err)
 	}
-	if holds[1].Branch != "fm/a" || holds[1].Head != "ccc" || holds[1].ProductionLines != 55 {
-		t.Fatalf("re-held entry = %+v", holds[1])
+	// Oldest first: fm/a was held before fm/b, even though it was re-held
+	// after it.
+	if holds[0].Branch != "fm/a" || holds[0].Head != "ccc" || holds[0].ProductionLines != 55 || holds[1].Branch != "fm/b" {
+		t.Fatalf("holds = %+v, want the re-held fm/a first", holds)
 	}
 
 	found, err := ReleaseBundleHold(root, "github.com/o/r", "fm/a")
@@ -116,6 +118,55 @@ func TestCheck_StopsWhenAHeldFixFitsThisBranch(t *testing.T) {
 	}
 	if !res.Stops[0].Overridable() {
 		t.Fatal("held-sibling must be overridable")
+	}
+}
+
+// Two held fixes that each fit a 200-line cheap branch do not fit together
+// (200 + 90 + 90 = 380 is over the 300-line cheap limit): only the oldest is
+// named.
+func TestCheck_HeldFixesMustFitTogether(t *testing.T) {
+	f := newRulesFixture(t)
+	f.hold(t, "fm/b", 90, []string{"pkg"}, ReviewCheap, time.Now().Add(-time.Hour))
+	f.hold(t, "fm/a", 90, []string{"pkg"}, ReviewCheap, time.Now().Add(-2*time.Hour))
+
+	res := f.check(t, map[string]string{"pkg/fix.go": lines(200, "// fix")})
+	if res.Review != ReviewCheap || res.Change.ProductionLines != 200 {
+		t.Fatalf("change = %d lines, %s review; want 200 cheap", res.Change.ProductionLines, res.Review)
+	}
+	if len(res.Held) != 2 || len(res.Fitting) != 1 || res.Fitting[0].Branch != "fm/a" {
+		t.Fatalf("held = %+v, fitting = %+v; want only the oldest, fm/a, to fit", res.Held, res.Fitting)
+	}
+	if got := stopRules(res); got != string(RuleHeldSibling) {
+		t.Fatalf("stops = %q, want only %s", got, RuleHeldSibling)
+	}
+	if want := "fold fm/a (90 lines) into this run, or override"; res.Stops[0].Detail != want {
+		t.Fatalf("detail = %q, want %q", res.Stops[0].Detail, want)
+	}
+}
+
+// A held fix already merged into this branch is folded in: it neither stops
+// the run nor counts as waiting.
+func TestCheck_HeldFixMergedIntoThisBranchIsFolded(t *testing.T) {
+	f := newRulesFixture(t)
+	git(t, f.work, "checkout", "-q", "-B", "fm/a", f.base)
+	heldHead := commit(t, f.work, "fm/a", map[string]string{"pkg/a.go": lines(40, "// a")})
+	if _, err := PutBundleHold(f.p.Root(), BundleHold{Repository: ProjectKey(fixtureUpstream), Branch: "fm/a", Head: heldHead, ProductionLines: 40, Dirs: []string{"pkg"}, Review: ReviewCheap}); err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.work, "checkout", "-q", "-B", "mine", f.base)
+	commit(t, f.work, "mine", map[string]string{"pkg/b.go": lines(70, "// b")})
+	git(t, f.work, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", "fm/a")
+	head := git(t, f.work, "rev-parse", "HEAD")
+
+	res := Check(context.Background(), Input{
+		Dir: f.work, Head: head, Branch: "mine", Base: f.base,
+		Paths: f.p, DB: f.d, Repo: f.mine, ProjectKey: ProjectKey(f.mine.UpstreamURL),
+	})
+	if len(res.Stops) != 0 || len(res.Held) != 0 || len(res.Fitting) != 0 {
+		t.Fatalf("folded hold still reported: stops=%q held=%+v fitting=%+v", stopRules(res), res.Held, res.Fitting)
+	}
+	if len(res.Folded) != 1 || res.Folded[0].Branch != "fm/a" {
+		t.Fatalf("folded = %+v, want fm/a", res.Folded)
 	}
 }
 

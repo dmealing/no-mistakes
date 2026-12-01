@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,38 @@ func TestAxiRunReleasesTheBranchsOwnHoldWhenItStarts(t *testing.T) {
 	holds, _ := triage.ReadBundleHolds(p.Root())
 	if len(holds) != 1 || holds[0].Branch != "fm/web" {
 		t.Fatalf("hold list after the run started = %+v, want only fm/web", holds)
+	}
+}
+
+// Folding a held fix into this branch, as the held-sibling stop says, lets
+// the run start, and the folded fix's hold drops out with the branch's own.
+func TestAxiRunStartsAndDropsAHeldFixFoldedIntoThisBranch(t *testing.T) {
+	launched, p := triageRunFixture(t)
+	wd, _ := os.Getwd()
+	cliGit(t, wd, "checkout", "-q", "-b", "fm/a")
+	commitLines(t, "a.go", 40, "fix: the held thing")
+	cmd, out := triageCmdForTest()
+	if err := runAxiTriageHold(cmd, triageOptions{offline: true}, ""); err != nil {
+		t.Fatalf("--hold on fm/a: %v\n%s", err, out)
+	}
+	cliGit(t, wd, "checkout", "-q", "feature/omit")
+	commitLines(t, "b.go", 70, "fix: another thing")
+
+	runOut, err := runAxiRunForTriageTest(t, nil)
+	if code, ok := err.(*exitError); !ok || code.code != triageStopExitCode || !strings.Contains(runOut, string(triage.RuleHeldSibling)) {
+		t.Fatalf("before folding: err = %v, want the held-sibling stop\n%s", err, runOut)
+	}
+
+	cliGit(t, wd, "merge", "-q", "--no-edit", "fm/a")
+	runOut, err = runAxiRunForTriageTest(t, nil)
+	if len(*launched) == 0 {
+		t.Fatalf("the run with fm/a folded in did not start: %v\n%s", err, runOut)
+	}
+	if strings.Contains(runOut, string(triage.RuleHeldSibling)) {
+		t.Fatalf("the folded fix still raised held-sibling:\n%s", runOut)
+	}
+	if holds, _ := triage.ReadBundleHolds(p.Root()); len(holds) != 0 {
+		t.Fatalf("hold list after the run started = %+v, want fm/a dropped", holds)
 	}
 }
 

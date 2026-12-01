@@ -65,7 +65,8 @@ func (h BundleHold) Overdue(now time.Time, max time.Duration) bool {
 func BundleHoldsPath(root string) string { return filepath.Join(root, BundleHoldsName) }
 
 // ReadBundleHolds returns every entry of the hold list under root, oldest
-// first. A missing file is an empty list; a line that does not parse is
+// first by held time (a re-held branch keeps its original time, so file order
+// is not age order). A missing file is an empty list; a line that does not parse is
 // skipped, so one bad write cannot hide the rest.
 func ReadBundleHolds(root string) ([]BundleHold, error) {
 	data, err := os.ReadFile(BundleHoldsPath(root))
@@ -93,6 +94,7 @@ func parseBundleHolds(data []byte) []BundleHold {
 		}
 		holds = append(holds, h)
 	}
+	sort.SliceStable(holds, func(i, j int) bool { return holds[i].HeldAt().Before(holds[j].HeldAt()) })
 	return holds
 }
 

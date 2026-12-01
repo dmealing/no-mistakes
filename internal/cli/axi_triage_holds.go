@@ -33,11 +33,13 @@ func triageHeldFields(res triage.Result, now time.Time, max time.Duration) []too
 	}
 	if len(res.Fitting) > 0 && res.Change != nil {
 		fits := make([]string, 0, len(res.Fitting))
+		total := res.Change.ProductionLines
 		for _, h := range res.Fitting {
 			fits = append(fits, fmt.Sprintf("%s: %s in common, %s review, %s + %s = %s of %s production lines",
 				h.Branch, strings.Join(commonDirs(h.Dirs, res.Change.Dirs), " "), h.Review,
-				triage.GroupDigits(res.Change.ProductionLines), triage.GroupDigits(h.ProductionLines),
-				triage.GroupDigits(res.Change.ProductionLines+h.ProductionLines), triage.GroupDigits(triage.HoldLimit(h.Review))))
+				triage.GroupDigits(total), triage.GroupDigits(h.ProductionLines),
+				triage.GroupDigits(total+h.ProductionLines), triage.GroupDigits(triage.HoldLimit(h.Review))))
+			total += h.ProductionLines
 		}
 		fields = append(fields, toon.Field{Key: "held_fits", Value: fits})
 	}

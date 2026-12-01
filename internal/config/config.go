@@ -3152,14 +3152,14 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		return nil, err
 	}
 	if raw.StepStallTimeout != "" {
-		d, err := parseStepStallTimeout(raw.StepStallTimeout)
+		d, err := parseDisableableDuration("step_stall_timeout", raw.StepStallTimeout)
 		if err != nil {
 			return nil, err
 		}
 		cfg.StepStallTimeout = d
 	}
 	if raw.BundleHoldMax != "" {
-		d, err := parseBundleHoldMax(raw.BundleHoldMax)
+		d, err := parseDisableableDuration("bundle_hold_max", raw.BundleHoldMax)
 		if err != nil {
 			return nil, err
 		}
@@ -3366,35 +3366,20 @@ func parseCITimeout(value string) (time.Duration, error) {
 	return d, nil
 }
 
-// parseStepStallTimeout interprets the step_stall_timeout config value. The
-// keywords "off"/"none"/"never"/"unlimited", or any non-positive duration,
-// disable the dead-run watchdog's inactivity kill entirely (resolved as 0);
-// otherwise the value is parsed as a Go duration.
-func parseStepStallTimeout(value string) (time.Duration, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
+// parseDisableableDuration interprets a duration setting that can be turned
+// off: the keywords "off"/"none"/"never"/"unlimited", or any non-positive
+// duration, resolve to 0; otherwise the value is parsed as a Go duration.
+// step_stall_timeout (0 disables the dead-run watchdog's inactivity kill) and
+// bundle_hold_max (0 never marks a hold overdue) share it.
+func parseDisableableDuration(name, value string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(value)
+	switch strings.ToLower(trimmed) {
 	case "unlimited", "none", "off", "never":
 		return 0, nil
 	}
-	d, err := time.ParseDuration(value)
+	d, err := time.ParseDuration(trimmed)
 	if err != nil {
-		return 0, fmt.Errorf("parse step_stall_timeout %q: %w", value, err)
-	}
-	if d <= 0 {
-		return 0, nil
-	}
-	return d, nil
-}
-
-// parseBundleHoldMax interprets bundle_hold_max: the keywords "off", "none",
-// "never", "unlimited" and any non-positive duration disable the overdue mark.
-func parseBundleHoldMax(value string) (time.Duration, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "unlimited", "none", "off", "never":
-		return 0, nil
-	}
-	d, err := time.ParseDuration(strings.TrimSpace(value))
-	if err != nil {
-		return 0, fmt.Errorf("parse bundle_hold_max %q: %w", value, err)
+		return 0, fmt.Errorf("parse %s %q: %w", name, value, err)
 	}
 	if d <= 0 {
 		return 0, nil
