@@ -67,7 +67,7 @@ func runAxiStatus(cmd *cobra.Command, runID string) error {
 				return emitError(cmd, 1, fmt.Sprintf("list runs: %v", err))
 			}
 		}
-		return emitNoRunForCaller(cmd, env, branch, runs)
+		return emitNoRunForCaller(cmd, env, branch, runs, overdueHoldsField(cmd.Context(), env))
 	}
 
 	steps, err := env.d.GetStepsByRun(run.ID)
@@ -121,6 +121,9 @@ func runAxiStatus(cmd *cobra.Command, runID string) error {
 		if reason != "" {
 			fields = append(fields, toon.Field{Key: "liveness_reason", Value: reason})
 		}
+	}
+	if held := overdueHoldsField(cmd.Context(), env); held != nil {
+		fields = append(fields, *held)
 	}
 	emitDoc(cmd, fields...)
 	return nil
@@ -197,7 +200,8 @@ func stepStallTimeout(env *axiEnv) time.Duration {
 // It never substitutes some other branch's run. It names the branch it looked
 // for, lists the repository's recent runs so a deliberate
 // `--run <id>` inspection is one step away, and provides next-step help.
-func emitNoRunForCaller(cmd *cobra.Command, env *axiEnv, branch string, runs []*db.Run) error {
+// held, when set, is the `hold_overdue:` line (overdueHoldsField).
+func emitNoRunForCaller(cmd *cobra.Command, env *axiEnv, branch string, runs []*db.Run, held *toon.Field) error {
 	branchDisplay := branch
 	if branchDisplay == "" {
 		branchDisplay = "unknown"
@@ -207,6 +211,9 @@ func emitNoRunForCaller(cmd *cobra.Command, env *axiEnv, branch string, runs []*
 		fields = append(fields, toon.Field{Key: "runs_on_current_branch", Value: 0})
 	}
 	fields = append(fields, runsFields(runs, recentRunsHomeLimit)...)
+	if held != nil {
+		fields = append(fields, *held)
+	}
 
 	var help []string
 	switch {

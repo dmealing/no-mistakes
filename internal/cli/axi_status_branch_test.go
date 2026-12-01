@@ -492,7 +492,7 @@ func TestAxiStatusNoRunRenderingUsesResolutionSnapshot(t *testing.T) {
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
-	if err := emitNoRunForCaller(cmd, &axiEnv{d: database, repo: repo}, "feature/mine", runs); err != nil {
+	if err := emitNoRunForCaller(cmd, &axiEnv{d: database, repo: repo}, "feature/mine", runs, nil); err != nil {
 		t.Fatalf("render no-run status: %v", err)
 	}
 	if strings.Contains(out.String(), inserted.ID) {

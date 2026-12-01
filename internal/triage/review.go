@@ -35,27 +35,27 @@ func ReviewLine(tier Tier, c Change) string {
 	lines := c.ProductionLines
 	if ReviewFor(tier, c) == ReviewCheap {
 		if lines > SmallChangeLines {
-			return fmt.Sprintf("cheap - %s tier; %s production lines", tier, groupDigits(lines))
+			return fmt.Sprintf("cheap - %s tier; %s production lines", tier, GroupDigits(lines))
 		}
-		return fmt.Sprintf("cheap - %s of %d production lines, no risk path; room for %s more", groupDigits(lines), SmallChangeLines, groupDigits(SmallChangeLines-lines))
+		return fmt.Sprintf("cheap - %s of %d production lines, no risk path; room for %s more", GroupDigits(lines), SmallChangeLines, GroupDigits(SmallChangeLines-lines))
 	}
 	why := ""
 	if len(c.RiskPaths) > 0 {
 		why = fmt.Sprintf("risk path %s (1 of %d); ", c.RiskPaths[0], len(c.RiskPaths))
 	}
-	size := groupDigits(lines) + " production lines"
+	size := GroupDigits(lines) + " production lines"
 	switch {
 	case lines > MaxBundleLines:
-		return fmt.Sprintf("strong - %s%s; over the %s-line bundle limit", why, size, groupDigits(MaxBundleLines))
+		return fmt.Sprintf("strong - %s%s; over the %s-line bundle limit", why, size, GroupDigits(MaxBundleLines))
 	case lines > StrongBundleLines:
-		return fmt.Sprintf("strong - %s%s; past %s, room to %s", why, size, groupDigits(StrongBundleLines), groupDigits(MaxBundleLines))
+		return fmt.Sprintf("strong - %s%s; past %s, room to %s", why, size, GroupDigits(StrongBundleLines), GroupDigits(MaxBundleLines))
 	default:
-		return fmt.Sprintf("strong - %s%s; room to %s", why, size, groupDigits(StrongBundleLines))
+		return fmt.Sprintf("strong - %s%s; room to %s", why, size, GroupDigits(StrongBundleLines))
 	}
 }
 
-// groupDigits writes n with thousands separators: 1240 -> "1,240".
-func groupDigits(n int) string {
+// GroupDigits writes n with thousands separators: 1240 -> "1,240".
+func GroupDigits(n int) string {
 	s := strconv.Itoa(n)
 	neg := ""
 	if n < 0 {

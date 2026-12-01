@@ -50,6 +50,8 @@ test_agent_timeout: "30m"
 
 step_stall_timeout: "1h"
 
+bundle_hold_max: "4h"
+
 test_slots: 2
 
 daemon_connect_timeout: "3s"
@@ -896,6 +898,17 @@ The same holds for a suite an agent runs through a tool call: while a quiet agen
 The CI step is exempt because its monitor deliberately deduplicates unchanged poll logs and its idle lifetime is owned by [`ci_timeout`](#ci_timeout); runs parked at an approval gate are exempt because parking is agent-paced by design, and runs waiting in the [`max_concurrent_runs`](#max_concurrent_runs) queue are exempt because they have not started.
 The watchdog also fails a run whose worktree directory was removed out from under it or whose recorded agent process died without the step observing the exit, regardless of this setting.
 See [the daemon lifecycle](/no-mistakes/concepts/daemon/) for the full dead-run model.
+
+### bundle_hold_max
+
+How long a fix may stay on the [hold list](/no-mistakes/reference/cli/#hold-list) (`axi triage --hold`) before `axi triage`, `axi triage --holds`, and `axi status` mark it `hold overdue`.
+
+|         |                        |
+| ------- | ---------------------- |
+| Type    | `string` (Go duration) |
+| Default | `4h`                   |
+
+Set it to `off` (`none`, `never`, and `unlimited` are accepted aliases), `0`, or any non-positive duration to never mark a hold overdue. The mark is a signal only: an overdue hold is never released or run on its own.
 
 ### test_slots
 

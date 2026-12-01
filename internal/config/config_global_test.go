@@ -406,6 +406,42 @@ func TestLoadGlobal_StepStallTimeout(t *testing.T) {
 	}
 }
 
+func TestLoadGlobal_BundleHoldMax(t *testing.T) {
+	cases := []struct {
+		name  string
+		yaml  string
+		want  time.Duration
+		valid bool
+	}{
+		{name: "unset keeps the default", yaml: "log_level: info\n", want: DefaultBundleHoldMax, valid: true},
+		{name: "explicit duration", yaml: "bundle_hold_max: 90m\n", want: 90 * time.Minute, valid: true},
+		{name: "keyword off disables", yaml: "bundle_hold_max: off\n", want: 0, valid: true},
+		{name: "zero disables", yaml: "bundle_hold_max: 0s\n", want: 0, valid: true},
+		{name: "garbage rejected", yaml: "bundle_hold_max: later\n", valid: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadGlobal(path)
+			if !tc.valid {
+				if err == nil {
+					t.Fatalf("LoadGlobal accepted %q", tc.yaml)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadGlobal: %v", err)
+			}
+			if cfg.BundleHoldMax != tc.want {
+				t.Fatalf("bundle_hold_max = %v, want %v", cfg.BundleHoldMax, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadGlobal_TestSlots(t *testing.T) {
 	cases := []struct {
 		yaml  string
@@ -778,6 +814,13 @@ func TestDefaultConfigYAML_MatchesGoDefaults(t *testing.T) {
 	}
 	if d != DefaultStepStallTimeout {
 		t.Errorf("YAML step_stall_timeout = %v, Go default = %v", d, DefaultStepStallTimeout)
+	}
+	d, err = time.ParseDuration(raw.BundleHoldMax)
+	if err != nil {
+		t.Fatalf("YAML bundle_hold_max %q is not a valid duration: %v", raw.BundleHoldMax, err)
+	}
+	if d != DefaultBundleHoldMax {
+		t.Errorf("YAML bundle_hold_max = %v, Go default = %v", d, DefaultBundleHoldMax)
 	}
 	d, err = time.ParseDuration(raw.DaemonConnectTimeout)
 	if err != nil {

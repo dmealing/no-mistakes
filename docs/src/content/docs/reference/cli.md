@@ -206,18 +206,19 @@ The same omit-to-reattach rule applies to `--model`/`--effort` against an active
 
 ### Pre-run check
 
-Before it starts a NEW run (never when it reattaches), `axi run` applies the rules of [`axi triage`](#no-mistakes-axi-triage) to the branch, from local facts only (the hold file, the run database, git), and refuses to start with exit code 3 when any holds:
+Before it starts a NEW run (never when it reattaches), `axi run` applies the rules of [`axi triage`](#no-mistakes-axi-triage) to the branch, from local facts only (the hold file, the [hold list](#hold-list), the run database, git), and refuses to start with exit code 3 when any holds:
 
 | Rule | Stops when |
 | ---- | ---------- |
 | `hold` | `<NM_HOME>/hold` exists (an install is waiting for runs to leave their steps). Cannot be overridden; the daemon refuses the run too. |
 | `in-validation-conflict` | The branch's head cannot merge cleanly with the head of another branch of the same project that is in validation now. |
 | `third-branch` | Two other branches of the same project are already in validation. |
-| `small-change-with-sibling` | The change has 300 production lines or fewer ([what counts](#production-lines)) while another branch of the project is in validation: it should ride with that lane. |
+| `small-change-with-sibling` | The change has 300 production lines or fewer ([what counts](#production-lines)) while another branch of the project is in validation: hold it with `axi triage --hold`, or ride with the sibling. |
 | `bundle-over-limit` | The change has more than 1,000 production lines and three or more separate fix commits (see below): a pool of separate fixes that size costs about 1.7 times a single change of the same size and needed a third run far more often, so move a fix to another bundle. A coherent change, with fewer than three separate fix commits, is never stopped for its size: it ships whole. |
+| `held-sibling` | A fix on the [hold list](#hold-list) fits this branch: they share a top-level directory, have the same review class, and together stay inside that class's limit (300 production lines cheap, 600 strong). Fold the held branch into this run. |
 
 A branch is in validation while its run is pending or running, parked at a gate or not. The same project means the same upstream URL (SSH and HTTPS spellings match), across every checkout registered with the daemon. A fact that cannot be read (a lane's commit missing from both this checkout and its gate, an unreadable database) never stops the run; it is reported as unchecked.
-The output names each stop and what to do instead. `--triage-override "<reason>"` starts the run anyway over every stop except the hold; the reason is required, shown in the run's output, and appended with the branch, head, run ID, and overridden rules to `<NM_HOME>/triage-overrides.ndjson`. A started run's output also carries the bundling facts: the tier, the `review` class line, the production-line count, the other branches of the project in validation, and any bundle-shape `notes`.
+The output names each stop and what to do instead. `--triage-override "<reason>"` starts the run anyway over every stop except the hold; the reason is required, shown in the run's output, and appended with the branch, head, run ID, and overridden rules to `<NM_HOME>/triage-overrides.ndjson`. A started run's output also carries the bundling facts: the tier, the `review` class line, the production-line count, the other branches of the project in validation, the [held fixes](#hold-list), and any bundle-shape `notes`. Once the run exists, the branch's own hold is taken off the hold list.
 
 ### Closing issues
 
@@ -306,6 +307,9 @@ no-mistakes axi triage --base-branch epic/foo
 no-mistakes axi triage --skip-only
 no-mistakes axi triage --conflicts [--head REF]
 no-mistakes axi triage --post-merge [--gated SHA]
+no-mistakes axi triage --hold [--note TEXT]
+no-mistakes axi triage --release
+no-mistakes axi triage --holds
 ```
 
 | Flag | Type | Default | Description |
@@ -318,6 +322,10 @@ no-mistakes axi triage --post-merge [--gated SHA]
 | `--post-merge` | `bool` | `false` | Judge `HEAD` as one merge of the base on top of a head that already passed validation: exit 0 no new run, 4 new run |
 | `--gated` | `string` | `HEAD^1` | With `--post-merge`, the head that passed validation |
 | `--offline` | `bool` | `false` | Do not fetch the base or query open pull requests (also set by `NM_TRIAGE_NO_CONFLICTS=1`) |
+| `--hold` | `bool` | `false` | Put the current branch on the [hold list](#hold-list); starts no run |
+| `--note` | `string` | (none) | With `--hold`, a note shown with the hold |
+| `--release` | `bool` | `false` | Take the current branch off the hold list |
+| `--holds` | `bool` | `false` | List every hold on the machine with its age; needs no checkout |
 
 The change's tier is its strictest changed file: `DOCS` (prose and agent configuration only: run with `--skip test,lint,document`), `TEST` (tests, plus docs: `--skip document`), `CODE` (anything else: a full run), or `RISK` (a code file on a risk path such as migrations, auth, crypto, payments, build manifests, workflows or deploy config: a full run and an independent review first). A repository adds risk globs, one per line, in `.nm-triage-risk`; its own `scripts/nm-triage.sh`, when present, decides the tier instead, for both `axi triage` and the `axi run` pre-run check (a risk path still lifts it to `RISK`; not consulted with `--base`). When that script fails, times out, or prints no `TIER:` line, a one-line `repo_script` note says so and the built-in tier is used.
 
@@ -341,6 +349,12 @@ The first word is the class (`cheap` or `strong`); an agent wrapper that routes 
 | `just-over-cheap-limit` | No risk path, 301 to 450 production lines, and two or more separate fix commits: "this pool of K separate fixes is N lines over the cheap-review limit: move a fix to another bundle to get under 300." |
 
 Both notes, and the `bundle-over-limit` stop, describe pools of separate fixes only. A separate fix commit is a non-merge commit whose subject starts with `fix` (any case), except a `git commit --fixup`/`--squash` autosquash commit (`fixup! `, `squash! `, `amend! `) and a fix that answers review on the same change: after `fix`, an optional `(scope)`, `!` and `:`, a subject such as `review comments`, `address PR feedback` or `the code review findings` (an optional `address`, `the` and `code`, then `review` or `PR`, then `comments`, `feedback`, `findings` or `nits`). Other review follow-ups, such as `fix: typo the reviewer spotted`, still count. The pipeline's own fix-round commits use the `commit.fix_message` subject, by default `no-mistakes(<step>): ...`, so they never count; a custom `commit.fix_message` that starts with `fix` makes them count. Sizes decide which small fixes pool together; one coherent change ships whole, in one pull request and one run, and no advice asks for it to be split or trimmed.
+
+#### Hold list
+
+A small fix that should ride with a later run of its project, rather than take a run of its own, is held: `axi triage --hold [--note TEXT]` appends the current branch to `<NM_HOME>/bundle-holds.ndjson` with its project (the upstream URL, as for branches in validation), branch, head, production lines, top-level directories touched, review class, and the time. It starts no run and touches no repository. Holding a branch again refreshes its head and size but keeps the original time. `--release` takes it off the list; a hold also drops out on its own when a run of its branch is created after it (the branch entered validation) or its head is merged into the base.
+
+Every `axi triage` and `axi run` check on a branch of the same project prints the other held fixes as `held: 2 fixes waiting - fm/a (40 lines, api, 2h10m), fm/b (...)`, names in `held_fits` the ones that fit this branch (the test of the `held-sibling` stop), and reports the branch's own hold as `held_self`. A hold older than [`bundle_hold_max`](/no-mistakes/reference/global-config/#bundle_hold_max) (default 4h) is marked `hold overdue` there, and `axi status` prints the project's overdue holds as `hold_overdue`. `axi triage --holds` lists every hold on the machine, oldest first, with its age, a `state` of `held` or `hold overdue`, and an `overdue` count, so a supervisor can read overdue holds the way it reads parked runs. The file is machine-wide: every checkout and agent on the machine sees the same list.
 
 #### Production lines
 
