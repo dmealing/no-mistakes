@@ -269,8 +269,9 @@ type LiveHoldsOptions struct {
 	DB *db.DB
 	// Dir, Key and BaseRef are the caller's checkout, its project key and
 	// the ref its base branch is read from: holds of that project are checked
-	// for a merged head there. Holds of other projects are checked in their
-	// registered checkout against origin/<default branch>.
+	// for a merged head there. Every hold, that project's included when the
+	// checkout proves nothing, is also checked in its registered checkout
+	// against origin/<default branch>.
 	Dir, Key, BaseRef string
 	// Persist rewrites the list without the holds that dropped out.
 	Persist bool
@@ -333,8 +334,8 @@ func holdMerged(ctx context.Context, opts LiveHoldsOptions, repos []*db.Repo, h 
 	if h.Head == "" {
 		return false
 	}
-	if opts.Dir != "" && opts.BaseRef != "" && h.Repository == opts.Key {
-		return isAncestor(ctx, opts.Dir, h.Head, opts.BaseRef)
+	if opts.Dir != "" && opts.BaseRef != "" && h.Repository == opts.Key && isAncestor(ctx, opts.Dir, h.Head, opts.BaseRef) {
+		return true
 	}
 	for _, r := range repos {
 		if r.ID != h.RepoID && ProjectKey(r.UpstreamURL) != h.Repository {

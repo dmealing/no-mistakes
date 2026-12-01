@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/triage"
@@ -215,5 +217,62 @@ func TestAxiTriageAndStatusReportAnOverdueHold(t *testing.T) {
 	env.cfg.BundleHoldMax = 0
 	if field := overdueHoldsField(context.Background(), env); field != nil {
 		t.Fatalf("bundle_hold_max off still reports %+v", field)
+	}
+}
+
+// A hold whose head is merged into the base drops out of `axi triage --holds`
+// and the `axi status` overdue line too, not only out of the check, when the
+// caller's own checkout proves the merge and no registered repository does.
+// The spec: an entry drops out when its head is merged.
+func TestHoldViewsDropAHeldHeadMergedIntoTheBase(t *testing.T) {
+	t.Setenv("NM_HOME", t.TempDir())
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	local := filepath.Join(root, "local")
+	cliGit(t, root, "init", "-q", "--bare", origin)
+	cliGit(t, root, "init", "-q", "-b", "main", local)
+	cliGit(t, local, "config", "user.name", "Test")
+	cliGit(t, local, "config", "user.email", "test@example.com")
+	cliGit(t, local, "commit", "-q", "--allow-empty", "-m", "base")
+	cliGit(t, local, "remote", "add", "origin", origin)
+	cliGit(t, local, "push", "-q", "origin", "main")
+	cliGit(t, local, "checkout", "-q", "-b", "fm/a")
+	t.Chdir(local)
+	commitLines(t, "a.go", 40, "fix: the held thing")
+	p, err := paths.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd, out := triageCmdForTest()
+	if err := runAxiTriageHold(cmd, triageOptions{offline: true}, ""); err != nil {
+		t.Fatalf("--hold on fm/a: %v\n%s", err, out)
+	}
+	cmd, out = triageCmdForTest()
+	if err := runAxiTriageHolds(cmd); err != nil || !strings.Contains(out.String(), "fm/a") {
+		t.Fatalf("--holds before the merge does not list fm/a: %v\n%s", err, out)
+	}
+
+	cliGit(t, local, "checkout", "-q", "main")
+	cliGit(t, local, "merge", "-q", "--ff-only", "fm/a")
+	cliGit(t, local, "push", "-q", "origin", "main")
+
+	// A registered repository of the project whose checkout cannot prove
+	// the merge: only the caller's checkout can.
+	env := &axiEnv{
+		p:    p,
+		repo: &db.Repo{UpstreamURL: origin, WorkingPath: t.TempDir(), DefaultBranch: "main"},
+		cfg:  &config.GlobalConfig{BundleHoldMax: time.Nanosecond},
+	}
+	if field := overdueHoldsField(context.Background(), env); field != nil {
+		t.Fatalf("axi status still reports the merged hold: %+v", field)
+	}
+
+	cmd, out = triageCmdForTest()
+	if err := runAxiTriageHolds(cmd); err != nil || !strings.Contains(out.String(), "holds: none") {
+		t.Fatalf("--holds after the merge: %v\n%s", err, out)
+	}
+	if holds, _ := triage.ReadBundleHolds(p.Root()); len(holds) != 0 {
+		t.Fatalf("hold list after the merge = %+v, want fm/a dropped", holds)
 	}
 }

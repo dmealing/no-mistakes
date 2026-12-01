@@ -222,12 +222,14 @@ func runAxiTriageHolds(cmd *cobra.Command) error {
 		return emitError(cmd, 2, fmt.Sprintf("locate the no-mistakes home: %v", err))
 	}
 	var d *db.DB
+	var repo *db.Repo
 	if opened, err := db.OpenReadOnly(p.DB()); err == nil {
 		d = opened
 		defer d.Close()
+		repo, _ = findRepo(d)
 	}
 	max := bundleHoldMax(p)
-	live, _, err := triage.LiveBundleHolds(ctx, triage.LiveHoldsOptions{Root: p.Root(), DB: d, Persist: true})
+	live, _, err := triage.LiveBundleHolds(ctx, checkoutHoldsOptions(ctx, triage.LiveHoldsOptions{Root: p.Root(), DB: d, Persist: true}, repo))
 	if err != nil {
 		return emitError(cmd, 1, fmt.Sprintf("read the hold list %s: %v", triage.BundleHoldsPath(p.Root()), err))
 	}
@@ -285,7 +287,7 @@ func overdueHoldsField(ctx context.Context, env *axiEnv) *toon.Field {
 	if key == "" {
 		return nil
 	}
-	live, _, err := triage.LiveBundleHolds(ctx, triage.LiveHoldsOptions{Root: env.p.Root(), DB: env.d})
+	live, _, err := triage.LiveBundleHolds(ctx, checkoutHoldsOptions(ctx, triage.LiveHoldsOptions{Root: env.p.Root(), DB: env.d}, env.repo))
 	if err != nil {
 		return nil
 	}
@@ -300,4 +302,30 @@ func overdueHoldsField(ctx context.Context, env *axiEnv) *toon.Field {
 		return nil
 	}
 	return &toon.Field{Key: "hold_overdue", Value: overdue}
+}
+
+// checkoutHoldsOptions adds the caller's checkout, its project key and base
+// ref to opts the way the check resolves them, so a hold of this project whose
+// head is merged into the base drops out of every view, not only the check's,
+// even when no registered repository proves it. Outside a checkout, or with
+// no nameable project, opts is returned unchanged.
+func checkoutHoldsOptions(ctx context.Context, opts triage.LiveHoldsOptions, repo *db.Repo) triage.LiveHoldsOptions {
+	root, err := git.FindGitRoot(".")
+	if err != nil {
+		return opts
+	}
+	key := ""
+	if repo != nil {
+		key = triage.ProjectKey(repo.UpstreamURL)
+	}
+	if key == "" {
+		if remote, err := git.Run(ctx, root, "remote", "get-url", "origin"); err == nil {
+			key = triage.ProjectKey(remote)
+		}
+	}
+	if key == "" {
+		return opts
+	}
+	opts.Dir, opts.Key, opts.BaseRef = root, key, triageBaseRef(ctx, root, "", repo)
+	return opts
 }
