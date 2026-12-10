@@ -1300,7 +1300,7 @@ The step completes with those findings recorded as unresolved notes, on the step
 A round that completes without the cap anyway (only `info` findings that start no fix round, or only wording notes after the first round) completes exactly as it does without the cap, with no notes notice.
 An `error` finding, an `ask-user` finding, or an incomplete coverage record parks at the usual approval gate instead, so the cap never passes an error silently. An explicit fix from the operator after that park still runs.
 The round count, like the `auto_fix.review` budget, is cumulative across a validation restart at Review within the same run, so a revalidated Review gets neither a fresh cap nor a fresh first-round coverage pass.
-`0` turns the cap off, leaving the loop bounded by `auto_fix.review` and the repository's `review.max_fix_rounds` as before. A negative value is rejected. It is global-only, like [`review.inline_fixes`](#reviewinline_fixes).
+`0` turns the cap off, leaving the loop bounded by `auto_fix.review` and `review.max_fix_rounds` (repository or global) as before. A negative value is rejected. It is global-only, like [`review.inline_fixes`](#reviewinline_fixes).
 
 ### review.max_fix_rounds
 
