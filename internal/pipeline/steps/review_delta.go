@@ -25,8 +25,6 @@ import (
 // anchor could clear on full coverage alone, so it makes the round fall back
 // to a full re-review instead.
 type deltaRereview struct {
-	// sourceRoundID is the stored round whose coverage record is carried.
-	sourceRoundID string
 	// fromHead is the head that round reviewed; the fix is fromHead..HEAD
 	// plus any uncommitted worktree change.
 	fromHead string
@@ -108,7 +106,7 @@ func planDeltaRereview(sctx *pipeline.StepContext, baseSHA string, reviewable []
 			covered[n] = true
 		}
 	}
-	plan := &deltaRereview{sourceRoundID: source.ID, fromHead: scope.HeadSHA}
+	plan := &deltaRereview{fromHead: scope.HeadSHA}
 	for _, p := range reviewable {
 		n := normalizeReviewedPath(p)
 		if n != "" && covered[n] && !touched[n] && !anchored[n] {
