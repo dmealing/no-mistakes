@@ -42,8 +42,9 @@ const (
 // Bundle-shape thresholds. A note never stops a run; only bundle-over-limit
 // does.
 const (
-	// justOverCheapLines is the top of the "just over the cheap limit" band.
-	justOverCheapLines = 450
+	// justOverCheapBand is how far past the strong-review threshold the
+	// "just over the cheap limit" band reaches.
+	justOverCheapBand = 150
 	// fixCommitsForNote and fixCommitsForStop are how many commits whose
 	// subject starts with "fix" make a change a bundle of fixes.
 	fixCommitsForNote = 2
@@ -102,6 +103,9 @@ type Input struct {
 	Repo       *db.Repo
 	ProjectKey string
 	Now        time.Time
+	// StrongReviewLines is the global strong_review_lines; 0 uses
+	// DefaultStrongReviewLines.
+	StrongReviewLines int
 }
 
 // Result is the full set of facts and the verdict.
@@ -116,6 +120,9 @@ type Result struct {
 	ConflictsErr error
 	Stops        []Stop
 	Notes        []Note
+	// StrongReviewLines is the effective strong-review threshold the
+	// review class was decided with.
+	StrongReviewLines int
 	// Tier and Review are the change's effective tier and review class
 	// (set when Change is).
 	Tier   Tier
@@ -160,7 +167,7 @@ func (r Result) StopRules() []string {
 // the run is never stopped on a fact that could not be read, except the hold,
 // which fails closed.
 func Check(ctx context.Context, in Input) Result {
-	var res Result
+	res := Result{StrongReviewLines: StrongReviewLimit(in.StrongReviewLines)}
 	now := in.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -184,7 +191,7 @@ func Check(ctx context.Context, in Input) Result {
 		if in.TierFor != nil {
 			res.Tier = in.TierFor(*res.Change)
 		}
-		res.Review = ReviewFor(res.Tier, *res.Change)
+		res.Review = ReviewFor(res.Tier, *res.Change, res.StrongReviewLines)
 	}
 	if in.Paths != nil && in.ProjectKey != "" {
 		live, _, err := LiveBundleHolds(ctx, LiveHoldsOptions{Root: in.Paths.Root(), DB: in.DB, Dir: in.Dir, Key: in.ProjectKey, BaseRef: in.BaseRef, Persist: true})
@@ -264,12 +271,13 @@ func Notes(res Result) []Note {
 	if c == nil {
 		return nil
 	}
+	limit := StrongReviewLimit(res.StrongReviewLines)
 	var notes []Note
 	if c.ProductionLines <= SmallChangeLines && len(c.RiskPaths) > 0 && 2*c.RiskLines < c.ProductionLines && c.FixCommits >= fixCommitsForNote {
 		notes = append(notes, Note{Rule: NoteRiskPathInSmallChange, Detail: fmt.Sprintf("%d lines on a risk path move all %d lines of this pool of %d separate fixes to the strong review: pool the risk-path fix with other strong-review work.", c.RiskLines, c.ProductionLines, c.FixCommits)})
 	}
-	if len(c.RiskPaths) == 0 && c.ProductionLines > SmallChangeLines && c.ProductionLines <= justOverCheapLines && c.FixCommits >= fixCommitsForNote {
-		notes = append(notes, Note{Rule: NoteJustOverCheapLimit, Detail: fmt.Sprintf("this pool of %d separate fixes is %d lines over the cheap-review limit: move a fix to another bundle to get under %d.", c.FixCommits, c.ProductionLines-SmallChangeLines, SmallChangeLines)})
+	if len(c.RiskPaths) == 0 && c.ProductionLines > limit && c.ProductionLines <= limit+justOverCheapBand && c.FixCommits >= fixCommitsForNote {
+		notes = append(notes, Note{Rule: NoteJustOverCheapLimit, Detail: fmt.Sprintf("this pool of %d separate fixes is %s lines over the cheap-review limit: move a fix to another bundle to get under %s.", c.FixCommits, GroupDigits(c.ProductionLines-limit), GroupDigits(limit))})
 	}
 	return notes
 }

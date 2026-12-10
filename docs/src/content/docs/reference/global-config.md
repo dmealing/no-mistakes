@@ -52,6 +52,8 @@ step_stall_timeout: "1h"
 
 bundle_hold_max: "4h"
 
+strong_review_lines: 2000
+
 test_slots: 2
 
 daemon_connect_timeout: "3s"
@@ -910,6 +912,17 @@ How long a fix may stay on the [hold list](/no-mistakes/reference/cli/#hold-list
 | Default | `4h`                   |
 
 Set it to `off` (`none`, `never`, and `unlimited` are accepted aliases), `0`, or any non-positive duration to never mark a hold overdue. The mark is a signal only: an overdue hold is never released or run on its own.
+
+### strong_review_lines
+
+The [production-line](/no-mistakes/reference/cli/#production-lines) size over which `axi triage` gives a `CODE` change with no risk path the `strong` first review on its `review` line. At or under it the change is `cheap`. A risk path always makes the review `strong`, whatever the size.
+
+|         |                                |
+| ------- | ------------------------------ |
+| Type    | `integer` (production lines)   |
+| Default | `2000`                         |
+
+It must be positive. It is separate from the 300-line small-change size, which decides pooling (`small-change-with-sibling`) and the hold list; moving this threshold changes neither.
 
 ### test_slots
 

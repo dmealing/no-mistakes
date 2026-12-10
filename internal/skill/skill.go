@@ -131,7 +131,7 @@ small fix for a later run of the project instead of running it alone, use
 out when the branch enters validation or merges); ` + "`held:`" + ` lists the fixes waiting,
 ` + "`hold overdue`" + ` marks one held past ` + "`bundle_hold_max`" + ` (default 4h), and
 ` + "`axi triage --holds`" + ` lists every hold on the machine. Its ` + "`review:`" + ` line says which first review the change
-gets (cheap: 300 production lines or fewer, no risk path; strong otherwise)
+gets (cheap: 2,000 production lines or fewer, no risk path; strong otherwise)
 and the room left; its ` + "`notes:`" + ` are advice and never stop a run. Do not
 work around a stop: report its lines to whoever asked for the run. Only when they give a reason, pass
 ` + "`--triage-override \"<reason>\"`" + ` (recorded); a hold cannot be overridden.

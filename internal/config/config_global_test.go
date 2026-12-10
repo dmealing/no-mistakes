@@ -442,6 +442,42 @@ func TestLoadGlobal_BundleHoldMax(t *testing.T) {
 	}
 }
 
+func TestLoadGlobal_StrongReviewLines(t *testing.T) {
+	cases := []struct {
+		name  string
+		yaml  string
+		want  int
+		valid bool
+	}{
+		{name: "unset leaves the triage default", yaml: "log_level: info\n", want: 0, valid: true},
+		{name: "explicit lines", yaml: "strong_review_lines: 800\n", want: 800, valid: true},
+		{name: "zero rejected", yaml: "strong_review_lines: 0\n", valid: false},
+		{name: "negative rejected", yaml: "strong_review_lines: -5\n", valid: false},
+		{name: "garbage rejected", yaml: "strong_review_lines: lots\n", valid: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadGlobal(path)
+			if !tc.valid {
+				if err == nil {
+					t.Fatalf("LoadGlobal accepted %q", tc.yaml)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadGlobal: %v", err)
+			}
+			if cfg.StrongReviewLines != tc.want {
+				t.Fatalf("strong_review_lines = %d, want %d", cfg.StrongReviewLines, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadGlobal_TestSlots(t *testing.T) {
 	cases := []struct {
 		yaml  string
