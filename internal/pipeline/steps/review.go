@@ -269,6 +269,25 @@ Previous review findings to address:
 		})
 	}
 
+	// A post-fix re-review is held to the fix's delta: the files the fix
+	// changed and the files open findings name. The previous round's coverage
+	// of every other file carries forward (see review_delta.go); anything that
+	// cannot be proven falls back to today's full re-review.
+	var delta *deltaRereview
+	if retained == nil {
+		var fullReason string
+		delta, fullReason = planDeltaRereview(sctx, baseSHA, reviewable)
+		if delta != nil {
+			sctx.Log(fmt.Sprintf("delta re-review: carrying round coverage for %d unchanged file(s) from %s; reviewing %d file(s) the fix touched or open findings name", len(delta.carried), shortObjectID(delta.fromHead), len(delta.asked)))
+		} else if fullReason != "" {
+			sctx.Log("full re-review: " + fullReason)
+		}
+	}
+	coverageSection := reviewCoverageSection(reviewable)
+	if delta != nil {
+		coverageSection = reviewCoverageChecklist(delta.asked, "computed by the pipeline: the reviewable files the fix changed or open findings name, plus any the previous round did not cover") + deltaRereviewSection(delta)
+	}
+
 	// Ask agent to review. This fresh deadline is invocation-owned: a
 	// successful fixer above cannot consume any of this independent,
 	// session-free turn's review_agent_timeout allowance.
@@ -415,7 +434,7 @@ Risk assessment (after listing all findings):
 			reviewScope,
 			baseBranch,
 			ignorePatterns,
-			reviewCoverageSection(reviewable),
+			coverageSection,
 			historySection,
 			pathInstructions,
 			// Only the main review turn may apply inline fixes; the coverage
@@ -568,6 +587,21 @@ Risk assessment (after listing all findings):
 		// certifies the head it produced.
 		reviewTargetSHA = sctx.Run.HeadSHA
 	}
+	if delta != nil {
+		// The carried certification predates any inline fix commit, so a file
+		// that commit touched is no longer carried.
+		if reviewTargetSHA != inlineStartHead {
+			out, err := git.Run(ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", inlineStartHead, reviewTargetSHA)
+			if err != nil {
+				return nil, fmt.Errorf("list inline fix files: %w", err)
+			}
+			delta.dropTouched(changedPathList(out))
+		}
+		// Completeness on a delta round is judged against the asked files plus
+		// the carried ones; the merged record is also what a later round of
+		// this step carries from.
+		findings.ReviewedPaths = mergeReviewedPaths(findings.ReviewedPaths, delta.carried)
+	}
 
 	// Read the conversation the turn that just ended left behind. Answers
 	// arriving mid-turn are recorded here, once, so the next COLD reviewer -
@@ -695,8 +729,15 @@ func coveragePathLine(p string) string {
 // itself before returning; the honest-reporting rules are unchanged, so a
 // file the reviewer did not examine still must not be listed.
 func reviewCoverageSection(paths []string) string {
+	return reviewCoverageChecklist(paths, "computed by the pipeline from the branch diff, minus ignored paths, plus instruction-covered paths unless the trusted default branch also ignores them")
+}
+
+// reviewCoverageChecklist renders the checklist with its provenance note. The
+// header line and the closing "- A complete review pass" line are the shape
+// the fake agent parses (cmd/fakeagent/scenario.go reviewCoverageForPrompt).
+func reviewCoverageChecklist(paths []string, provenance string) string {
 	var b strings.Builder
-	b.WriteString("\nChanged files this review is held to (computed by the pipeline from the branch diff, minus ignored paths, plus instruction-covered paths unless the trusted default branch also ignores them):\n")
+	fmt.Fprintf(&b, "\nChanged files this review is held to (%s):\n", provenance)
 	for _, p := range paths {
 		fmt.Fprintf(&b, "- %s\n", coveragePathLine(p))
 	}
