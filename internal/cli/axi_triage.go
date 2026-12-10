@@ -57,17 +57,18 @@ func newAxiTriageCmd() *cobra.Command {
 			"                            class's limit (300 cheap, 600 strong): fold it in\n" +
 			"`axi run --triage-override REASON` starts the run anyway over every stop\n" +
 			"except the hold, and records the reason in <NM_HOME>/" + triage.OverrideLogName + ".\n\n" +
-			"review: says which first review the change gets: cheap (300 production\n" +
-			"lines or fewer, no risk path, or a DOCS/TEST tier) or strong (CODE over\n" +
-			"300, or any risk path), and\n" +
-			"the room left: 300 for a cheap bundle, 600 for a strong one, never over\n" +
-			"1,000. notes: (advice, never a stop) flags a pool of 2+ separate fixes whose\n" +
-			"minor part is on a risk path (risk-path-in-small-change) and a pool of 2+\n" +
-			"fixes at 301-450 production lines (just-over-cheap-limit). Sizes only decide\n" +
+			"review: says which first review the change gets: cheap (2,000 production\n" +
+			"lines or fewer by default, the global strong_review_lines; no risk path; or\n" +
+			"a DOCS/TEST tier) or strong (CODE over that threshold, or any risk path), and\n" +
+			"the room left: up to the threshold for a cheap change, 600 for a strong\n" +
+			"bundle, never over 1,000. notes: (advice, never a stop) flags a pool of 2+\n" +
+			"separate fixes whose minor part is on a risk path (risk-path-in-small-change)\n" +
+			"and a pool of 2+ fixes up to 150 production lines over the threshold\n" +
+			"(just-over-cheap-limit). Sizes only decide\n" +
 			"which small fixes pool together: one coherent change ships whole, never\n" +
 			"split or trimmed to fit.\n\n" +
-			"gate: skip for a DOCS or TEST tier, or CODE with a cheap review and 100\n" +
-			"production lines or fewer; run otherwise. It is advice for the caller's\n" +
+			"gate: skip for a DOCS or TEST tier, or CODE with a cheap review, 100\n" +
+			"production lines or fewer and no dependency manifest or lockfile; run otherwise. It is advice for the caller's\n" +
 			"ship rule: triage and `axi run` never skip the gate on it.\n\n" +
 			"Production lines are hand-written source. Docs, tests, fixtures (fixtures/\n" +
 			"or testdata/ directories), generated code, lockfiles and spec or registry\n" +
