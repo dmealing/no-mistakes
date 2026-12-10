@@ -14,26 +14,16 @@ const (
 	ReviewStrong ReviewClass = "strong"
 )
 
-// StrongReviewLimit is the effective strong-review line threshold: lines when
-// positive (the global strong_review_lines), else DefaultStrongReviewLines.
-func StrongReviewLimit(lines int) int {
-	if lines > 0 {
-		return lines
-	}
-	return DefaultStrongReviewLines
-}
-
 // ReviewFor is the review class of a change whose effective tier (after the
 // repository's own script and the risk-path lift) is tier: strong on any risk
-// path, or for CODE over the strong-review threshold (StrongReviewLimit of
-// strongLines; 0 is the default); cheap otherwise. It is the one owner of
-// that rule; the agent wrapper reads it from the `review:` line of `axi
-// triage`.
-func ReviewFor(tier Tier, c Change, strongLines int) ReviewClass {
+// path, or for CODE over StrongReviewLines production lines; cheap otherwise.
+// It is the one owner of that rule; the agent wrapper reads it from the
+// `review:` line of `axi triage`.
+func ReviewFor(tier Tier, c Change) ReviewClass {
 	if tier == TierRisk || len(c.RiskPaths) > 0 {
 		return ReviewStrong
 	}
-	if tier == TierCode && c.ProductionLines > StrongReviewLimit(strongLines) {
+	if tier == TierCode && c.ProductionLines > StrongReviewLines {
 		return ReviewStrong
 	}
 	return ReviewCheap
@@ -48,11 +38,11 @@ const GateSkipLines = 100
 // production lines and no dependency manifest or lockfile; run otherwise. A
 // risk path makes the review strong, so it always runs. It is advice for the
 // caller's ship rule; triage never skips the gate itself.
-func GateFor(tier Tier, c Change, strongLines int) string {
+func GateFor(tier Tier, c Change) string {
 	switch {
 	case tier == TierDocs, tier == TierTest:
 		return "skip"
-	case tier == TierCode && ReviewFor(tier, c, strongLines) == ReviewCheap && c.ProductionLines <= GateSkipLines && !touchesDependencies(c):
+	case tier == TierCode && ReviewFor(tier, c) == ReviewCheap && c.ProductionLines <= GateSkipLines && !touchesDependencies(c):
 		return "skip"
 	}
 	return "run"
@@ -69,14 +59,13 @@ func touchesDependencies(c Change) bool {
 
 // ReviewLine is the `review:` value of a triage report: the class, why, and
 // how much room the change leaves before the next limit.
-func ReviewLine(tier Tier, c Change, strongLines int) string {
+func ReviewLine(tier Tier, c Change) string {
 	lines := c.ProductionLines
-	if ReviewFor(tier, c, strongLines) == ReviewCheap {
-		limit := StrongReviewLimit(strongLines)
-		if lines > limit {
+	if ReviewFor(tier, c) == ReviewCheap {
+		if lines > StrongReviewLines {
 			return fmt.Sprintf("cheap - %s tier; %s production lines", tier, GroupDigits(lines))
 		}
-		return fmt.Sprintf("cheap - %s of %s production lines, no risk path; room for %s more", GroupDigits(lines), GroupDigits(limit), GroupDigits(limit-lines))
+		return fmt.Sprintf("cheap - %s of %s production lines, no risk path; room for %s more", GroupDigits(lines), GroupDigits(StrongReviewLines), GroupDigits(StrongReviewLines-lines))
 	}
 	why := ""
 	if len(c.RiskPaths) > 0 {

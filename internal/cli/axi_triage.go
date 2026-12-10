@@ -58,13 +58,11 @@ func newAxiTriageCmd() *cobra.Command {
 			"`axi run --triage-override REASON` starts the run anyway over every stop\n" +
 			"except the hold, and records the reason in <NM_HOME>/" + triage.OverrideLogName + ".\n\n" +
 			"review: says which first review the change gets: cheap (2,000 production\n" +
-			"lines or fewer by default, the global strong_review_lines; no risk path; or\n" +
-			"a DOCS/TEST tier) or strong (CODE over that threshold, or any risk path), and\n" +
-			"the room left: up to the threshold for a cheap change, 600 for a strong\n" +
-			"bundle, never over 1,000. notes: (advice, never a stop) flags a pool of 2+\n" +
-			"separate fixes whose minor part is on a risk path (risk-path-in-small-change)\n" +
-			"and a pool of 2+ fixes up to 150 production lines over the threshold\n" +
-			"(just-over-cheap-limit). Sizes only decide\n" +
+			"lines or fewer, no risk path; or a DOCS/TEST tier) or strong (CODE over\n" +
+			"that threshold, or any risk path), and the room left: up to the threshold\n" +
+			"for a cheap change, 600 for a strong bundle, never over 1,000. notes:\n" +
+			"(advice, never a stop) flags a pool of 2+ separate fixes whose minor part\n" +
+			"is on a risk path (risk-path-in-small-change). Sizes only decide\n" +
 			"which small fixes pool together: one coherent change ships whole, never\n" +
 			"split or trimmed to fit.\n\n" +
 			"gate: skip for a DOCS or TEST tier, or CODE with a cheap review, 100\n" +
@@ -178,8 +176,6 @@ type triageEnv struct {
 	key    string
 	// holdMax is the global bundle_hold_max.
 	holdMax time.Duration
-	// strongLines is the global strong_review_lines (0: the default).
-	strongLines int
 }
 
 func openTriageEnv(ctx context.Context, root string) *triageEnv {
@@ -187,7 +183,6 @@ func openTriageEnv(ctx context.Context, root string) *triageEnv {
 	if p, err := paths.New(); err == nil {
 		env.p = p
 		env.holdMax = bundleHoldMax(p)
-		env.strongLines = strongReviewLines(p)
 		if d, err := db.OpenReadOnly(p.DB()); err == nil {
 			env.d = d
 			if repo, err := findRepo(d); err == nil {
@@ -214,15 +209,6 @@ func bundleHoldMax(p *paths.Paths) time.Duration {
 		return cfg.BundleHoldMax
 	}
 	return config.DefaultBundleHoldMax
-}
-
-// strongReviewLines is the global strong_review_lines, or 0 (the triage
-// default) when it is unset or the global config cannot be read.
-func strongReviewLines(p *paths.Paths) int {
-	if cfg, err := config.LoadGlobal(p.ConfigFile()); err == nil {
-		return cfg.StrongReviewLines
-	}
-	return 0
 }
 
 func (e *triageEnv) close() {
@@ -360,7 +346,6 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 	res := triage.Check(ctx, triage.Input{
 		Dir: root, Head: head, Branch: env.branch, Base: base, BaseRef: baseRef, TierFor: tierFor,
 		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: env.key,
-		StrongReviewLines: env.strongLines,
 	})
 	if res.ChangeErr != nil {
 		return emitError(cmd, 2, fmt.Sprintf("classify the change: %v", res.ChangeErr))
@@ -397,8 +382,8 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		{Key: "branch", Value: env.branch},
 		{Key: "base", Value: fmt.Sprintf("%s (%s)", shortSHA(base), baseRef)},
 		{Key: "tier", Value: string(tier)},
-		{Key: "review", Value: triage.ReviewLine(tier, change, res.StrongReviewLines)},
-		{Key: "gate", Value: triage.GateFor(tier, change, res.StrongReviewLines)},
+		{Key: "review", Value: triage.ReviewLine(tier, change)},
+		{Key: "gate", Value: triage.GateFor(tier, change)},
 		{Key: "files", Value: len(change.Files)},
 		{Key: "production_files", Value: change.ProductionFiles},
 		{Key: "production_lines", Value: change.ProductionLines},
@@ -728,20 +713,15 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 	}
 	base, baseRef := triageBase(ctx, root, headSHA, "", baseBranch, env.repo)
 	tierFor, scriptTier, scriptNote := triageTierFor(ctx, root, false)
-	strongLines := 0
-	if env.cfg != nil {
-		strongLines = env.cfg.StrongReviewLines
-	}
 	res := triage.Check(ctx, triage.Input{
 		Dir: root, Head: headSHA, Branch: branch, Base: base, BaseRef: baseRef, TierFor: tierFor,
 		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: key,
-		StrongReviewLines: strongLines,
 	})
 	facts := []toon.Field{}
 	if res.Change != nil {
 		facts = append(facts,
 			toon.Field{Key: "tier", Value: string(res.Tier)},
-			toon.Field{Key: "review", Value: triage.ReviewLine(res.Tier, *res.Change, res.StrongReviewLines)},
+			toon.Field{Key: "review", Value: triage.ReviewLine(res.Tier, *res.Change)},
 		)
 		if *scriptTier != "" {
 			facts = append(facts, toon.Field{Key: "repo_script_tier", Value: string(*scriptTier)})

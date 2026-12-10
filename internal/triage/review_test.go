@@ -8,43 +8,39 @@ import (
 
 func TestReviewLine(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		tier   Tier
-		c      Change
-		strong int
-		class  ReviewClass
-		want   string
+		name  string
+		tier  Tier
+		c     Change
+		class ReviewClass
+		want  string
 	}{
-		{"cheap with room", TierCode, Change{ProductionLines: 212}, 0, ReviewCheap,
+		{"cheap with room", TierCode, Change{ProductionLines: 212}, ReviewCheap,
 			"cheap - 212 of 2,000 production lines, no risk path; room for 1,788 more"},
 		// The strong review no longer starts at the small-change size.
-		{"cheap past the small-change size", TierCode, Change{ProductionLines: SmallChangeLines + 1}, 0, ReviewCheap,
+		{"cheap past the small-change size", TierCode, Change{ProductionLines: SmallChangeLines + 1}, ReviewCheap,
 			"cheap - 301 of 2,000 production lines, no risk path; room for 1,699 more"},
-		{"cheap at the limit", TierCode, Change{ProductionLines: 2000}, 0, ReviewCheap,
+		{"cheap at the limit", TierCode, Change{ProductionLines: 2000}, ReviewCheap,
 			"cheap - 2,000 of 2,000 production lines, no risk path; room for 0 more"},
-		{"strong by size", TierCode, Change{ProductionLines: 2001}, 0, ReviewStrong,
+		{"strong by size", TierCode, Change{ProductionLines: 2001}, ReviewStrong,
 			"strong - 2,001 production lines; over the 1,000-line bundle limit"},
-		{"strong by risk path", TierRisk, Change{ProductionLines: 140, RiskPaths: []string{"db/migrations/001.sql", "auth.go", "deploy/app.yaml"}}, 0, ReviewStrong,
+		{"strong by risk path", TierRisk, Change{ProductionLines: 140, RiskPaths: []string{"db/migrations/001.sql", "auth.go", "deploy/app.yaml"}}, ReviewStrong,
 			"strong - risk path db/migrations/001.sql (1 of 3); 140 production lines; room to 600"},
-		// strong_review_lines moves the threshold; the bundle sizes stay.
-		{"configured threshold, cheap", TierCode, Change{ProductionLines: 300}, 300, ReviewCheap,
-			"cheap - 300 of 300 production lines, no risk path; room for 0 more"},
-		{"configured threshold, strong", TierCode, Change{ProductionLines: 412}, 300, ReviewStrong,
-			"strong - 412 production lines; room to 600"},
-		{"past the strong bundle", TierCode, Change{ProductionLines: 700}, 300, ReviewStrong,
-			"strong - 700 production lines; past 600, room to 1,000"},
-		{"over the bundle limit", TierCode, Change{ProductionLines: 1240}, 300, ReviewStrong,
-			"strong - 1,240 production lines; over the 1,000-line bundle limit"},
+		{"a risk path under the threshold", TierRisk, Change{ProductionLines: 412, RiskPaths: []string{"auth.go"}}, ReviewStrong,
+			"strong - risk path auth.go (1 of 1); 412 production lines; room to 600"},
+		{"past the strong bundle", TierRisk, Change{ProductionLines: 700, RiskPaths: []string{"auth.go"}}, ReviewStrong,
+			"strong - risk path auth.go (1 of 1); 700 production lines; past 600, room to 1,000"},
+		{"over the bundle limit", TierRisk, Change{ProductionLines: 1240, RiskPaths: []string{"auth.go"}}, ReviewStrong,
+			"strong - risk path auth.go (1 of 1); 1,240 production lines; over the 1,000-line bundle limit"},
 		// The repository's script relaxed the tier: only CODE goes to the
 		// strong review by size.
-		{"relaxed tier stays cheap", TierTest, Change{ProductionLines: 2412}, 0, ReviewCheap,
+		{"relaxed tier stays cheap", TierTest, Change{ProductionLines: 2412}, ReviewCheap,
 			"cheap - TEST tier; 2,412 production lines"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ReviewFor(tc.tier, tc.c, tc.strong); got != tc.class {
+			if got := ReviewFor(tc.tier, tc.c); got != tc.class {
 				t.Fatalf("ReviewFor = %s, want %s", got, tc.class)
 			}
-			if got := ReviewLine(tc.tier, tc.c, tc.strong); got != tc.want {
+			if got := ReviewLine(tc.tier, tc.c); got != tc.want {
 				t.Fatalf("ReviewLine =\n  %q\nwant\n  %q", got, tc.want)
 			}
 		})
@@ -72,14 +68,7 @@ func TestNotes(t *testing.T) {
 		{"a feature with a small risk-path part gets no note", Change{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4}, "", ""},
 		{"risk path is the change", Change{ProductionLines: 120, RiskPaths: []string{"auth.go"}, RiskLines: 60}, "", ""},
 		{"risk path in a large change", Change{ProductionLines: 301, RiskPaths: []string{"go.mod"}, RiskLines: 2}, "", ""},
-		{"fix bundle just over the cheap limit", Change{ProductionLines: 2040, FixCommits: 2}, string(NoteJustOverCheapLimit),
-			"this pool of 2 separate fixes is 40 lines over the cheap-review limit: move a fix to another bundle to get under 2,000."},
-		{"past the small-change size is still cheap", Change{ProductionLines: 340, FixCommits: 2}, "", ""},
-		{"top of the band", Change{ProductionLines: 2150, FixCommits: 2}, string(NoteJustOverCheapLimit), ""},
-		{"past the band", Change{ProductionLines: 2151, FixCommits: 2}, "", ""},
-		{"one fix just over", Change{ProductionLines: 2040, FixCommits: 1}, "", ""},
-		{"at the cheap limit", Change{ProductionLines: 2000, FixCommits: 2}, "", ""},
-		{"just over with a risk path", Change{ProductionLines: 2040, FixCommits: 2, RiskPaths: []string{"go.mod"}, RiskLines: 2}, "", ""},
+		{"a pool just over the strong-review size gets no note", Change{ProductionLines: 2040, FixCommits: 2}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.c
@@ -161,7 +150,6 @@ func TestDiffChange_CountsRiskLinesAndFixCommits(t *testing.T) {
 func TestAdviceNeverSuggestsSplittingOneChange(t *testing.T) {
 	for _, c := range []Change{
 		{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4, FixCommits: 2},
-		{ProductionLines: 2040, FixCommits: 2},
 		{ProductionLines: 1240, FixCommits: 3},
 	} {
 		c := c
@@ -249,8 +237,11 @@ func TestGateFor(t *testing.T) {
 		// A dependency bump is no longer a risk path, but it still runs.
 		{"small dependency bump", TierCode, Change{ProductionLines: 2, Files: []string{"go.mod", "go.sum"}}, "run"},
 		{"small lockfile-only change", TierCode, Change{Files: []string{"web/package-lock.json"}}, "run"},
+		{"small nested manifest edit", TierCode, Change{ProductionLines: 3, Files: []string{"backend/setup.py"}}, "run"},
+		{"small nested Gemfile edit", TierCode, Change{ProductionLines: 3, Files: []string{"services/x/Gemfile"}}, "run"},
+		{"small code with no manifest", TierCode, Change{ProductionLines: 3, Files: []string{"backend/setup_helpers.py"}}, "skip"},
 	} {
-		if got := GateFor(tc.tier, tc.c, 0); got != tc.want {
+		if got := GateFor(tc.tier, tc.c); got != tc.want {
 			t.Errorf("%s: GateFor = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -262,6 +253,8 @@ func TestDependencyManifestsAreNotRiskPaths(t *testing.T) {
 	for _, f := range []string{
 		"pom.xml", "service/pom.xml", "build.gradle.kts", "package.json", "web/package.json",
 		"Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt",
+		"setup.py", "backend/setup.py", "services/x/Gemfile", "api/composer.json", "svc/Pipfile",
+		"tools/go.work", "lib/setup.cfg", "app/Directory.Packages.props", "app/App.csproj", "pkg/x.gemspec",
 		"go.sum", "package-lock.json", "yarn.lock", "Cargo.lock", "poetry.lock",
 	} {
 		if !IsDependencyManifest(f) {
@@ -293,22 +286,19 @@ func TestDiffChange_SmallDependencyBumpGetsTheCheapReview(t *testing.T) {
 	if c.Tier != TierCode || len(c.RiskPaths) != 0 {
 		t.Fatalf("tier=%s risk paths=%v, want CODE and none", c.Tier, c.RiskPaths)
 	}
-	if got := ReviewFor(c.Tier, c, 0); got != ReviewCheap {
+	if got := ReviewFor(c.Tier, c); got != ReviewCheap {
 		t.Fatalf("review = %s, want cheap", got)
 	}
-	if got := GateFor(c.Tier, c, 0); got != "run" {
+	if got := GateFor(c.Tier, c); got != "run" {
 		t.Fatalf("gate = %s, want run", got)
 	}
 }
 
-// The strong-review threshold is its own setting: moving it never moves the
+// The strong-review threshold is its own size: it never moves the
 // small-change size that pooling and the hold list read.
 func TestStrongReviewLinesLeavesPoolingAlone(t *testing.T) {
-	if DefaultStrongReviewLines != 2000 || SmallChangeLines != 300 {
-		t.Fatalf("defaults moved: strong=%d small=%d", DefaultStrongReviewLines, SmallChangeLines)
-	}
-	if StrongReviewLimit(0) != DefaultStrongReviewLines || StrongReviewLimit(500) != 500 {
-		t.Fatalf("StrongReviewLimit(0)=%d StrongReviewLimit(500)=%d", StrongReviewLimit(0), StrongReviewLimit(500))
+	if StrongReviewLines != 2000 || SmallChangeLines != 300 {
+		t.Fatalf("sizes moved: strong=%d small=%d", StrongReviewLines, SmallChangeLines)
 	}
 	if HoldLimit(ReviewCheap) != SmallChangeLines {
 		t.Fatalf("cheap hold limit = %d, want %d", HoldLimit(ReviewCheap), SmallChangeLines)
@@ -318,7 +308,7 @@ func TestStrongReviewLinesLeavesPoolingAlone(t *testing.T) {
 		t.Fatal("a 400-line change counts as small")
 	}
 	small := Change{ProductionLines: 120, Files: []string{"a.go"}}
-	res := Result{Change: &small, Lanes: []Lane{{Branch: "sibling"}}, StrongReviewLines: 5000}
+	res := Result{Change: &small, Lanes: []Lane{{Branch: "sibling"}}}
 	if got := stopRules(Result{Stops: Evaluate(res)}); got != string(RuleSmallWithSibling) {
 		t.Fatalf("stops = %q, want %s", got, RuleSmallWithSibling)
 	}

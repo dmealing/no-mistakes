@@ -128,7 +128,6 @@ func runAxiTriageHold(cmd *cobra.Command, opts triageOptions, note string) error
 	res := triage.Check(ctx, triage.Input{
 		Dir: root, Head: head, Branch: branch, Base: base, BaseRef: baseRef, TierFor: tierFor,
 		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: env.key,
-		StrongReviewLines: env.strongLines,
 	})
 	if res.ChangeErr != nil {
 		return emitError(cmd, 2, fmt.Sprintf("classify the change: %v", res.ChangeErr))

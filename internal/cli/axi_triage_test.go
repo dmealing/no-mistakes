@@ -349,49 +349,6 @@ func TestAxiRunLetsALargeSingleFeatureStart(t *testing.T) {
 	}
 }
 
-// The global strong_review_lines moves the strong-review threshold for both
-// commands, and leaves the small-change size alone.
-func TestAxiTriageReadsTheGlobalStrongReviewLines(t *testing.T) {
-	_, p := triageRunFixture(t)
-	if err := os.WriteFile(p.ConfigFile(), []byte("strong_review_lines: 400\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	commitLines(t, "feature.go", 412, "feat: the widget")
-
-	triageOut := runAxiTriageForTest(t)
-	out, _ := runAxiRunForTriageTest(t, nil)
-	want := "strong - 412 production lines; room to 600"
-	for name, o := range map[string]string{"axi triage": triageOut, "axi run": out} {
-		if got := reviewIn(t, o); got != want {
-			t.Fatalf("%s review = %q, want %q:\n%s", name, got, want, o)
-		}
-	}
-	if !strings.Contains(triageOut, "(small is 300 or fewer)") {
-		t.Fatalf("the small-change size moved:\n%s", triageOut)
-	}
-}
-
-// Notes are advice: axi triage prints them and still says go with exit 0.
-func TestAxiTriageNotesAFixBundleJustOverTheCheapLimit(t *testing.T) {
-	triageRunFixture(t)
-	commitLines(t, "a.go", 1020, "fix(a): one")
-	commitLines(t, "b.go", 1020, "fix(b): two")
-
-	out := runAxiTriageForTest(t)
-	if got := reviewIn(t, out); got != "strong - 2,040 production lines; over the 1,000-line bundle limit" {
-		t.Fatalf("review = %q:\n%s", got, out)
-	}
-	for _, want := range []string{
-		string(triage.NoteJustOverCheapLimit),
-		"this pool of 2 separate fixes is 40 lines over the cheap-review limit",
-		"verdict: go",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("axi triage output lacks %q:\n%s", want, out)
-		}
-	}
-}
-
 // A big generated file and a fixture in a branch never count: the same fix
 // bundle that would stop at 1,200 production lines starts when most of it is
 // generated, and axi triage reports what it left out.

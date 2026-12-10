@@ -333,11 +333,11 @@ The output is TOON: the tier, the review class, the `gate` advice, and the produ
 
 The `review` line says which first review the change gets, and how much room is left before the next bundle limit ([production lines](#production-lines) only):
 
-- `cheap - 212 of 2,000 production lines, no risk path; room for 1,788 more`: at or under the strong-review threshold (the global [`strong_review_lines`](/no-mistakes/reference/global-config/#strong_review_lines), default 2,000) and no risk path.
+- `cheap - 212 of 2,000 production lines, no risk path; room for 1,788 more`: at or under 2,000 production lines and no risk path.
 - `cheap - TEST tier; 2,450 production lines`: a `DOCS` or `TEST` tier is always cheap, whatever its line count (a repository script can set the tier).
-- `strong - 2,412 production lines; over the 1,000-line bundle limit`: a `CODE` change over the strong-review threshold.
+- `strong - 2,412 production lines; over the 1,000-line bundle limit`: a `CODE` change over 2,000 production lines.
 - `strong - risk path <first path> (1 of 3); 140 production lines; room to 600`: any risk path makes the whole change strong-review; a strong-review bundle should stay at or under 600.
-- `strong - 700 production lines; past 600, room to 1,000`: the same bundle sizes, reached by a risk path or a lowered threshold.
+- `strong - 700 production lines; past 600, room to 1,000`: the same bundle sizes, reached by a risk path.
 
 The first word is the class (`cheap` or `strong`); an agent wrapper that routes the first review by class reads it from here, so the threshold has one owner. It is separate from the 300-line [small change](#pre-run-check) size, which decides pooling and the hold list, not the review class. TOON quotes the value when it contains a comma.
 
@@ -348,9 +348,8 @@ The `gate` line is `skip` for a `DOCS` or `TEST` tier, or a `CODE` change with a
 | Note | When |
 | ---- | ---- |
 | `risk-path-in-small-change` | A pool of two or more separate fix commits, 300 production lines or fewer, at least one risk path, and the risk-path files carry less than half of the production lines: "N lines on a risk path move all M lines of this pool of K separate fixes to the strong review: pool the risk-path fix with other strong-review work." |
-| `just-over-cheap-limit` | No risk path, up to 150 production lines over the strong-review threshold (2,001 to 2,150 by default), and two or more separate fix commits: "this pool of K separate fixes is N lines over the cheap-review limit: move a fix to another bundle to get under 2,000." |
 
-Both notes, and the `bundle-over-limit` stop, describe pools of separate fixes only. A separate fix commit is a non-merge commit whose subject starts with `fix` (any case), except a `git commit --fixup`/`--squash` autosquash commit (`fixup! `, `squash! `, `amend! `) and a fix that answers review on the same change: after `fix`, an optional `(scope)`, `!` and `:`, a subject such as `review comments`, `address PR feedback` or `the code review findings` (an optional `address`, `the` and `code`, then `review` or `PR`, then `comments`, `feedback`, `findings` or `nits`). Other review follow-ups, such as `fix: typo the reviewer spotted`, still count. The pipeline's own fix-round commits use the `commit.fix_message` subject, by default `no-mistakes(<step>): ...`, so they never count; a custom `commit.fix_message` that starts with `fix` makes them count. Sizes decide which small fixes pool together; one coherent change ships whole, in one pull request and one run, and no advice asks for it to be split or trimmed.
+The note and the `bundle-over-limit` stop describe pools of separate fixes only. A separate fix commit is a non-merge commit whose subject starts with `fix` (any case), except a `git commit --fixup`/`--squash` autosquash commit (`fixup! `, `squash! `, `amend! `) and a fix that answers review on the same change: after `fix`, an optional `(scope)`, `!` and `:`, a subject such as `review comments`, `address PR feedback` or `the code review findings` (an optional `address`, `the` and `code`, then `review` or `PR`, then `comments`, `feedback`, `findings` or `nits`). Other review follow-ups, such as `fix: typo the reviewer spotted`, still count. The pipeline's own fix-round commits use the `commit.fix_message` subject, by default `no-mistakes(<step>): ...`, so they never count; a custom `commit.fix_message` that starts with `fix` makes them count. Sizes decide which small fixes pool together; one coherent change ships whole, in one pull request and one run, and no advice asks for it to be split or trimmed.
 
 #### Hold list
 

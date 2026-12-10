@@ -101,8 +101,8 @@ func TestDiffChange_ExcludesLockfilesSpecJSONAndFixtures(t *testing.T) {
 	if c.ProductionLines != 6 || c.ProductionFiles != 1 {
 		t.Fatalf("production=%d files=%d, want only the hand-written 6-line JSON", c.ProductionLines, c.ProductionFiles)
 	}
-	if ReviewFor(c.Tier, c, 0) != ReviewCheap {
-		t.Fatalf("review = %s, want cheap", ReviewFor(c.Tier, c, 0))
+	if ReviewFor(c.Tier, c) != ReviewCheap {
+		t.Fatalf("review = %s, want cheap", ReviewFor(c.Tier, c))
 	}
 }
 
@@ -117,10 +117,10 @@ func TestDiffChange_ExcludedRiskPathKeepsStrongReviewWithoutCounting(t *testing.
 	if c.ProductionLines != 4 || c.RiskLines != 0 || len(c.RiskPaths) != 2 {
 		t.Fatalf("production=%d risk lines=%d risk paths=%v", c.ProductionLines, c.RiskLines, c.RiskPaths)
 	}
-	if got := ReviewFor(c.Tier, c, 0); got != ReviewStrong {
+	if got := ReviewFor(c.Tier, c); got != ReviewStrong {
 		t.Fatalf("review = %s, want strong", got)
 	}
-	if got := ReviewLine(c.Tier, c, 0); !strings.Contains(got, "4 production lines") {
+	if got := ReviewLine(c.Tier, c); !strings.Contains(got, "4 production lines") {
 		t.Fatalf("review line %q should count 4 lines", got)
 	}
 }

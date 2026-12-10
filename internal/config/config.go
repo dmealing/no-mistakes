@@ -250,10 +250,6 @@ type GlobalConfig struct {
 	// BundleHoldMax is the age past which a held fix is overdue; 0 never
 	// marks one overdue. Global-only: the hold list is machine-wide.
 	BundleHoldMax time.Duration `yaml:"-"`
-	// StrongReviewLines is the production-line size over which `axi triage`
-	// gives a CODE change the strong first review; 0 (unset) is the triage
-	// package's default. Global-only: it routes this machine's review spend.
-	StrongReviewLines int `yaml:"-"`
 	// TestSlots caps how many runs may be executing their Test step at once
 	// across every repo on the host; 0 is unlimited. A parked Test step holds
 	// no slot. Global-only: it describes this machine's CPU budget, never
@@ -350,7 +346,6 @@ type globalConfigRaw struct {
 	StepQuietWarning          string                     `yaml:"step_quiet_warning"`
 	StepStallTimeout          string                     `yaml:"step_stall_timeout"`
 	BundleHoldMax             string                     `yaml:"bundle_hold_max"`
-	StrongReviewLines         *int                       `yaml:"strong_review_lines"`
 	TestSlots                 *int                       `yaml:"test_slots"`
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
@@ -1814,11 +1809,6 @@ step_stall_timeout: "1h"
 # never mark a hold overdue.
 bundle_hold_max: "4h"
 
-# "no-mistakes axi triage" gives a CODE change with no risk path the strong
-# (more expensive) first review only when it has more production lines than
-# this; a risk path always gets the strong review.
-# strong_review_lines: 2000
-
 # Maximum number of runs executing their Test step at the same time, across
 # every repo on this machine. A run over the limit waits for a slot (its test
 # timeouts start when it gets one) and shows as queued in axi status. A Test
@@ -3180,12 +3170,6 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 			return nil, err
 		}
 		cfg.BundleHoldMax = d
-	}
-	if raw.StrongReviewLines != nil {
-		if *raw.StrongReviewLines <= 0 {
-			return nil, fmt.Errorf("strong_review_lines must be a positive number of production lines, got %d", *raw.StrongReviewLines)
-		}
-		cfg.StrongReviewLines = *raw.StrongReviewLines
 	}
 	if raw.TestSlots != nil {
 		if *raw.TestSlots < 0 {
