@@ -119,6 +119,9 @@ type generatedDetector struct {
 	base, head string
 	override   []string
 	attrs      []attrRule
+	// specIsCode keeps spec and registry JSON out of the generated class: it
+	// is hand-written, so only the other generated evidence may exempt it.
+	specIsCode bool
 }
 
 func newGeneratedDetector(ctx context.Context, dir, base, head string) (*generatedDetector, error) {
@@ -141,7 +144,7 @@ func newGeneratedDetector(ctx context.Context, dir, base, head string) (*generat
 // review cannot reclassify a file it did not change. An unreadable list or
 // .gitattributes counts as empty: fewer files class as generated, never more.
 func DocsOrGenerated(ctx context.Context, dir, rev string, paths []string) (map[string]bool, error) {
-	g := &generatedDetector{ctx: ctx, dir: dir, base: rev, head: rev}
+	g := &generatedDetector{ctx: ctx, dir: dir, base: rev, head: rev, specIsCode: true}
 	if out, code, err := gitOutput(ctx, dir, nil, "show", rev+":"+GeneratedOverrideFile); err == nil && code == 0 {
 		g.override = parsePatterns(out)
 	}
@@ -175,7 +178,7 @@ func (g *generatedDetector) Excluded(paths []string) (map[string]bool, error) {
 	excluded := map[string]bool{}
 	var unknown []string
 	for _, p := range paths {
-		if IsLockfile(p) || IsSpecJSON(p) || matchAny(g.override, p) {
+		if IsLockfile(p) || (IsSpecJSON(p) && !g.specIsCode) || matchAny(g.override, p) {
 			excluded[p] = true
 			continue
 		}

@@ -66,6 +66,9 @@ func newCarryRepo(t *testing.T) *carryRepo {
 
 func (r *carryRepo) write(path, content string) {
 	r.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(r.dir, path)), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(r.dir, path), []byte(content), 0o644); err != nil {
 		r.t.Fatal(err)
 	}
@@ -1095,4 +1098,16 @@ func TestIncrementalReview_ABranchOnlyGeneratedListDoesNotExempt(t *testing.T) {
 	h := newCarryHarness(t, r, nil)
 	h.recordPrior(t, approvedReview{head: r.approved})
 	assertFull(t, h, "touches reviewed code in gen.txt")
+}
+
+// Hand-written spec and registry JSON is production code, not generated, so
+// base movement in it still forces the full review.
+func TestIncrementalReview_BaseMovementInSpecJSONForcesAFullReview(t *testing.T) {
+	t.Parallel()
+	r := newDocsCarryRepo(t, "schema/config.json", nil)
+	r.onMain(func() { r.editLine("schema/config.json", 7, "main edit near the feature") })
+	r.mergeMain()
+	h := newCarryHarness(t, r, nil)
+	h.recordPrior(t, approvedReview{head: r.approved})
+	assertFull(t, h, "touches reviewed code in schema/config.json")
 }
