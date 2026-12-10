@@ -486,13 +486,15 @@ An opt-in limit on **total Review fix rounds per run**, counting automatic fixes
 | | |
 |---|---|
 | Type | non-negative integer |
-| Default | `0` (unlimited, preserving existing behavior) |
+| Default | the global [`review.max_fix_rounds`](/no-mistakes/reference/global-config/#reviewmax_fix_rounds), else `0` (unlimited) |
 | Source | trusted default-branch repository config only |
 
 ```yaml
 review:
   max_fix_rounds: 2
 ```
+
+When the trusted copy sets the key, its value wins over the global default, and an explicit `0` keeps that repository unlimited.
 
 `auto_fix.review` still limits automatic fixes independently, and the machine-local [`review.round_cap`](/no-mistakes/reference/global-config/#reviewround_cap) (default 2 review rounds) bounds automatic fixes whether or not this key is set. For example, `auto_fix.review: 1` and `review.max_fix_rounds: 2` allow one automatic fix and one further explicitly requested fix. With `auto_fix.review: 0`, both allowed fixes must be requested explicitly.
 

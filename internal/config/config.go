@@ -460,6 +460,11 @@ type GlobalReviewRaw struct {
 	// Global-only: neither a repository_overrides entry nor a pushed branch
 	// can set it.
 	RoundCap *int `yaml:"round_cap"`
+	// MaxFixRounds is the machine default for review.max_fix_rounds, used
+	// when the trusted repository config does not set the key. A trusted
+	// repository value, including an explicit 0, always wins. Nil means
+	// unlimited. Not settable from a repository_overrides entry.
+	MaxFixRounds *reviewFixRoundLimit `yaml:"max_fix_rounds"`
 	// CoverageFirstRoundOnly limits the automatic focused coverage-completion
 	// pass to a Review step's first round. Nil means the default (on).
 	// Global-only, like InlineFixes.
@@ -617,8 +622,9 @@ func (l *reviewFixRoundLimit) UnmarshalYAML(node *yaml.Node) error {
 // ReviewRaw is the YAML representation of review-step settings.
 type ReviewRaw struct {
 	// MaxFixRounds bounds all Review fix rounds, automatic and explicit.
-	// Zero preserves the unbounded default. Trusted repository config only.
-	MaxFixRounds reviewFixRoundLimit `yaml:"max_fix_rounds"`
+	// Zero is unlimited. Nil (absent) falls back to the global
+	// review.max_fix_rounds. Trusted repository config only.
+	MaxFixRounds *reviewFixRoundLimit `yaml:"max_fix_rounds"`
 	// Conversation turns the review conversation on: the reviewer may emit the
 	// larger questions it cannot settle itself, keep reviewing while they are
 	// open, and be resumed with the answers. Off (the default), the review step
@@ -3236,6 +3242,9 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 	if raw.Review.RoundCap != nil && *raw.Review.RoundCap < 0 {
 		return nil, fmt.Errorf("parse global config: review.round_cap must be a non-negative integer (0 turns the cap off)")
 	}
+	if raw.Review.MaxFixRounds != nil && *raw.Review.MaxFixRounds < 0 {
+		return nil, fmt.Errorf("parse global config: review.max_fix_rounds must be non-negative (0 means unlimited)")
+	}
 	cfg.Review = raw.Review
 	cfg.Document = raw.Document
 	if raw.AutoFix.CI == nil {
@@ -3568,7 +3577,7 @@ func validatePRIntent(intent PRIntentRaw) error {
 // invalid block has to fail here, before it merges, rather than brick the
 // repository's pipeline afterwards. Do not scope this to the trusted copy.
 func validateReviewRaw(review ReviewRaw) error {
-	if review.MaxFixRounds < 0 {
+	if review.MaxFixRounds != nil && *review.MaxFixRounds < 0 {
 		return fmt.Errorf("review.max_fix_rounds must be non-negative (0 means unlimited)")
 	}
 	if review.AgentTimeout != "" {
@@ -4542,7 +4551,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		// separate sources rather than overlaid: they can only add rules, never
 		// replace or remove the repository's.
 		Review: Review{
-			MaxFixRounds:           int(repo.Review.MaxFixRounds),
+			MaxFixRounds:           reviewMaxFixRounds(repo.Review.MaxFixRounds, global.Review.MaxFixRounds),
 			Conversation:           repo.Review.Conversation,
 			PathInstructions:       resolvePathInstructions(repo.Review.PathInstructions),
 			GlobalPathInstructions: resolvePathInstructions(global.Review.PathInstructions),
@@ -4612,6 +4621,18 @@ func (c *Config) EnableEvalProvenance(global *GlobalConfig, repo *RepoConfig) er
 	c.ReplayRepoYAML = repoYAML
 	c.CaptureEvalProvenance = true
 	return nil
+}
+
+// reviewMaxFixRounds resolves review.max_fix_rounds: the trusted repository
+// value when set (0 included), else the global default, else unlimited.
+func reviewMaxFixRounds(repo, global *reviewFixRoundLimit) int {
+	if repo != nil {
+		return int(*repo)
+	}
+	if global != nil {
+		return int(*global)
+	}
+	return 0
 }
 
 // reviewRoundCap resolves review.round_cap: absent is the default cap.

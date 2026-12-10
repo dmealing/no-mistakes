@@ -17,6 +17,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/triage"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -416,7 +417,8 @@ func changedYAMLSettings(recorded, current []byte, keys []string) ([]string, err
 //   - the base movement since the approved head's merge base must touch no
 //     reviewed hunk (within reviewCarryHunkMargin lines) in any file both
 //     changed, and must not touch a reviewed file whose change has no line
-//     hunks (binary, mode, or type change);
+//     hunks (binary, mode, or type change), except in files triage classes
+//     as docs or generated (triage.DocsOrGenerated);
 //   - the approved head must merge with the current base without a conflict.
 //
 // The returned commit is that merge (written as an unreferenced commit object,
@@ -511,6 +513,7 @@ func baseMovementOverlap(sctx *pipeline.StepContext, oldBase, approved, newBase 
 	for _, path := range changedPathList(moved) {
 		movedSet[path] = true
 	}
+	var overlapping []string
 	for _, path := range changedPathList(reviewed) {
 		if !movedSet[path] {
 			continue
@@ -520,13 +523,30 @@ func baseMovementOverlap(sctx *pipeline.StepContext, oldBase, approved, newBase 
 			return "", err
 		}
 		if !ok {
-			return path, nil
+			overlapping = append(overlapping, path)
+			continue
 		}
 		movedHunks, ok, err := diffHunks(sctx, oldBase, newBase, path)
 		if err != nil {
 			return "", err
 		}
 		if !ok || hunksOverlap(reviewedHunks, movedHunks, reviewCarryHunkMargin) {
+			overlapping = append(overlapping, path)
+		}
+	}
+	if len(overlapping) == 0 {
+		return "", nil
+	}
+	// Base movement in a file triage classes as docs or generated cannot
+	// change what reviewed code does, so it does not force a full review; a
+	// conflicting merge still does (reviewCarryMergeBase). The classification
+	// reads its signals from the new base, never from the branch under review.
+	exempt, err := triage.DocsOrGenerated(sctx.Ctx, sctx.WorkDir, newBase, overlapping)
+	if err != nil {
+		return "", err
+	}
+	for _, path := range overlapping {
+		if !exempt[path] {
 			return path, nil
 		}
 	}

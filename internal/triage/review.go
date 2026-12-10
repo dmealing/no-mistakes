@@ -29,6 +29,25 @@ func ReviewFor(tier Tier, c Change) ReviewClass {
 	return ReviewCheap
 }
 
+// GateSkipLines is the most production lines a cheap-review CODE change may
+// have and still need no gate run.
+const GateSkipLines = 100
+
+// GateFor is the `gate:` value of a triage report: skip when the change is a
+// DOCS or TEST tier, or CODE with a cheap review and at most GateSkipLines
+// production lines; run otherwise. A risk path makes the review strong, so it
+// always runs. It is advice for the caller's ship rule; triage never skips
+// the gate itself.
+func GateFor(tier Tier, c Change) string {
+	switch {
+	case tier == TierDocs, tier == TierTest:
+		return "skip"
+	case tier == TierCode && ReviewFor(tier, c) == ReviewCheap && c.ProductionLines <= GateSkipLines:
+		return "skip"
+	}
+	return "run"
+}
+
 // ReviewLine is the `review:` value of a triage report: the class, why, and
 // how much room the change leaves before the next limit.
 func ReviewLine(tier Tier, c Change) string {

@@ -222,3 +222,23 @@ func TestDiffChange_OneChangeWithFollowUpCommitsIsNotAPool(t *testing.T) {
 		})
 	}
 }
+
+func TestGateFor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tier Tier
+		c    Change
+		want string
+	}{
+		{"docs", TierDocs, Change{}, "skip"},
+		{"test", TierTest, Change{ProductionLines: 0}, "skip"},
+		{"small cheap code", TierCode, Change{ProductionLines: GateSkipLines}, "skip"},
+		{"cheap code over the gate limit", TierCode, Change{ProductionLines: GateSkipLines + 1}, "run"},
+		{"small code on a risk path", TierCode, Change{ProductionLines: 5, RiskPaths: []string{"auth.go"}}, "run"},
+		{"risk tier", TierRisk, Change{ProductionLines: 5}, "run"},
+	} {
+		if got := GateFor(tc.tier, tc.c); got != tc.want {
+			t.Errorf("%s: GateFor = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

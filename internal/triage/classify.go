@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -199,8 +200,18 @@ func ReadPatternFile(path string) ([]string, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return scanPatterns(f)
+}
+
+// parsePatterns is ReadPatternFile for content already in hand.
+func parsePatterns(content string) []string {
+	out, _ := scanPatterns(strings.NewReader(content))
+	return out
+}
+
+func scanPatterns(r io.Reader) ([]string, error) {
 	var out []string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
