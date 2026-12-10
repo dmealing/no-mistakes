@@ -42,8 +42,6 @@ const (
 // Bundle-shape thresholds. A note never stops a run; only bundle-over-limit
 // does.
 const (
-	// justOverCheapLines is the top of the "just over the cheap limit" band.
-	justOverCheapLines = 450
 	// fixCommitsForNote and fixCommitsForStop are how many commits whose
 	// subject starts with "fix" make a change a bundle of fixes.
 	fixCommitsForNote = 2
@@ -58,9 +56,6 @@ const (
 	// NoteRiskPathInSmallChange: a small change whose minor part sits on a
 	// risk path, which moves all of it to the strong review.
 	NoteRiskPathInSmallChange NoteRule = "risk-path-in-small-change"
-	// NoteJustOverCheapLimit: a bundle of fixes just over the cheap-review
-	// limit, which two bundles under it would each stay within.
-	NoteJustOverCheapLimit NoteRule = "just-over-cheap-limit"
 )
 
 // Note is one piece of bundle-shape advice.
@@ -267,9 +262,6 @@ func Notes(res Result) []Note {
 	var notes []Note
 	if c.ProductionLines <= SmallChangeLines && len(c.RiskPaths) > 0 && 2*c.RiskLines < c.ProductionLines && c.FixCommits >= fixCommitsForNote {
 		notes = append(notes, Note{Rule: NoteRiskPathInSmallChange, Detail: fmt.Sprintf("%d lines on a risk path move all %d lines of this pool of %d separate fixes to the strong review: pool the risk-path fix with other strong-review work.", c.RiskLines, c.ProductionLines, c.FixCommits)})
-	}
-	if len(c.RiskPaths) == 0 && c.ProductionLines > SmallChangeLines && c.ProductionLines <= justOverCheapLines && c.FixCommits >= fixCommitsForNote {
-		notes = append(notes, Note{Rule: NoteJustOverCheapLimit, Detail: fmt.Sprintf("this pool of %d separate fixes is %d lines over the cheap-review limit: move a fix to another bundle to get under %d.", c.FixCommits, c.ProductionLines-SmallChangeLines, SmallChangeLines)})
 	}
 	return notes
 }

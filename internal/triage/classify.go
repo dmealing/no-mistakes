@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -56,8 +57,15 @@ func (t Tier) rank() int {
 
 // SmallChangeLines is the production-line size at or under which a change
 // counts as small: it gets no pre-run review, and it should ride with a
-// sibling lane rather than take a validation run of its own.
+// sibling lane rather than take a validation run of its own. It does not
+// decide the review class; StrongReviewLines does.
 const SmallChangeLines = 300
+
+// StrongReviewLines is the production-line size over which a CODE change gets
+// the strong first review (ReviewFor). It is kept apart from SmallChangeLines
+// on purpose: the strong review costs about three times the cheap one, and
+// tying it to the pooling size sent hundreds of routine changes to it.
+const StrongReviewLines = 2000
 
 // StrongBundleLines is the production-line size a strong-review bundle should
 // stay at or under: past it a bundle costs more than the work it pools saves.
@@ -87,13 +95,31 @@ var testPatterns = []string{
 
 // DefaultRiskPatterns are production paths where a small diff can still do
 // large damage. Only production files are checked: a test named AuthTest is
-// still a test.
+// still a test. Routine dependency manifests and lockfiles are deliberately
+// not here (see dependencyManifestPatterns): a version bump is ordinary
+// code review, and as a risk path it sent tiny edits to the strong review.
 var DefaultRiskPatterns = []string{
 	"*migration/*", "*migrations/*", "*.sql",
 	"*[Aa]uth*", "*[Ss]ecurity*", "*[Cc]rypto*", "*[Ss]ecret*", "*[Pp]ayment*", "*[Bb]illing*",
 	".github/workflows/*", "Dockerfile*", "*docker-compose*", "*compose.yml", "*compose.yaml",
-	"pom.xml", "*/pom.xml", "build.gradle*", "package.json", "*/package.json", "Cargo.toml", "go.mod", "pyproject.toml",
 	"scripts/nm-*", ".no-mistakes.yaml", "*.tf", "deploy/*", "*/deploy/*",
+}
+
+// dependencyManifestPatterns are the dependency manifest base names, matched
+// at any depth (IsDependencyManifest). They are not risk
+// paths, but a change touching one (or a lockfile, IsLockfile) always runs
+// the gate (GateFor): a dependency bump is small and can still break the
+// build.
+var dependencyManifestPatterns = []string{
+	"pom.xml", "build.gradle*", "settings.gradle*", "package.json", "Cargo.toml", "go.mod", "go.work",
+	"pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg",
+	"Pipfile", "Gemfile", "*.gemspec", "composer.json", "*.csproj", "Directory.Packages.props",
+}
+
+// IsDependencyManifest reports whether p is a dependency manifest or a
+// lockfile, at any depth.
+func IsDependencyManifest(p string) bool {
+	return IsLockfile(p) || matchAny(dependencyManifestPatterns, path.Base(p))
 }
 
 // IsDocs reports whether path is prose or agent configuration.

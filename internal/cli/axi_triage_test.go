@@ -327,7 +327,7 @@ func TestAxiRunStopsAFixBundleOverTheLimit(t *testing.T) {
 }
 
 // A large single feature is not a bundle of fixes: it starts, and both
-// commands report the same strong review line.
+// commands report the same review line.
 func TestAxiRunLetsALargeSingleFeatureStart(t *testing.T) {
 	launched, _ := triageRunFixture(t)
 	commitLines(t, "feature.go", 1100, "feat: the widget")
@@ -338,7 +338,7 @@ func TestAxiRunLetsALargeSingleFeatureStart(t *testing.T) {
 	if len(*launched) == 0 {
 		t.Fatalf("a large single feature must start:\n%s", out)
 	}
-	want := "strong - 1,120 production lines; over the 1,000-line bundle limit"
+	want := "cheap - 1,120 of 2,000 production lines, no risk path; room for 880 more"
 	for name, o := range map[string]string{"axi triage": triageOut, "axi run": out} {
 		if got := reviewIn(t, o); got != want {
 			t.Fatalf("%s review = %q, want %q:\n%s", name, got, want, o)
@@ -346,27 +346,6 @@ func TestAxiRunLetsALargeSingleFeatureStart(t *testing.T) {
 	}
 	if !strings.Contains(triageOut, "verdict: go") {
 		t.Fatalf("axi triage must say go:\n%s", triageOut)
-	}
-}
-
-// Notes are advice: axi triage prints them and still says go with exit 0.
-func TestAxiTriageNotesAFixBundleJustOverTheCheapLimit(t *testing.T) {
-	triageRunFixture(t)
-	commitLines(t, "a.go", 170, "fix(a): one")
-	commitLines(t, "b.go", 170, "fix(b): two")
-
-	out := runAxiTriageForTest(t)
-	if got := reviewIn(t, out); got != "strong - 340 production lines; room to 600" {
-		t.Fatalf("review = %q:\n%s", got, out)
-	}
-	for _, want := range []string{
-		string(triage.NoteJustOverCheapLimit),
-		"this pool of 2 separate fixes is 40 lines over the cheap-review limit",
-		"verdict: go",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("axi triage output lacks %q:\n%s", want, out)
-		}
 	}
 }
 
@@ -395,7 +374,7 @@ func TestAxiTriageDoesNotCountGeneratedCodeOrFixtures(t *testing.T) {
 	commitLines(t, "c.go", 100, "Fix c")
 
 	out := runAxiTriageForTest(t)
-	if got := reviewIn(t, out); !strings.HasPrefix(got, "cheap - 300 of 300") {
+	if got := reviewIn(t, out); !strings.HasPrefix(got, "cheap - 300 of 2,000") {
 		t.Fatalf("review = %q, want a 300-line count:\n%s", got, out)
 	}
 	if !strings.Contains(out, "production_lines: 300") || !strings.Contains(out, "excluded_lines: 2501") || !strings.Contains(out, "verdict: go") {
