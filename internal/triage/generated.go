@@ -134,6 +134,41 @@ func newGeneratedDetector(ctx context.Context, dir, base, head string) (*generat
 	return g, nil
 }
 
+// DocsOrGenerated returns the paths that triage classes as docs (IsDocs) or
+// as generated (the evidence above), with every repository signal - the
+// .nm-triage-generated list, the root .gitattributes and each file's header -
+// read from the commit rev rather than from a working tree, so a branch under
+// review cannot reclassify a file it did not change. An unreadable list or
+// .gitattributes counts as empty: fewer files class as generated, never more.
+func DocsOrGenerated(ctx context.Context, dir, rev string, paths []string) (map[string]bool, error) {
+	g := &generatedDetector{ctx: ctx, dir: dir, base: rev, head: rev}
+	if out, code, err := gitOutput(ctx, dir, nil, "show", rev+":"+GeneratedOverrideFile); err == nil && code == 0 {
+		g.override = parsePatterns(out)
+	}
+	if out, code, err := gitOutput(ctx, dir, nil, "show", rev+":.gitattributes"); err == nil && code == 0 {
+		g.attrs = parseGeneratedAttrs(out)
+	}
+	result := map[string]bool{}
+	var code []string
+	for _, p := range paths {
+		if IsDocs(p) {
+			result[p] = true
+		} else {
+			code = append(code, p)
+		}
+	}
+	generated, err := g.Excluded(code)
+	if err != nil {
+		return nil, err
+	}
+	for p, ok := range generated {
+		if ok {
+			result[p] = true
+		}
+	}
+	return result, nil
+}
+
 // Excluded returns the production files among paths whose lines stay out of
 // the size.
 func (g *generatedDetector) Excluded(paths []string) (map[string]bool, error) {

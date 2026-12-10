@@ -1038,3 +1038,61 @@ func TestHunksOverlap(t *testing.T) {
 		}
 	}
 }
+
+// newDocsCarryRepo is newCarryRepo plus a 40-line file at path that the
+// feature also edits at line 5.
+func newDocsCarryRepo(t *testing.T, path string, onBase func(r *carryRepo)) *carryRepo {
+	t.Helper()
+	r := newCarryRepo(t)
+	gitCmd(t, r.dir, "checkout", "main")
+	var body strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&body, "%s line %d\n", path, i)
+	}
+	r.write(path, body.String())
+	if onBase != nil {
+		onBase(r)
+	}
+	r.commit("add " + path)
+	gitCmd(t, r.dir, "checkout", "feature")
+	gitCmd(t, r.dir, "merge", "--no-ff", "main", "-m", "take "+path)
+	r.editLine(path, 5, "feature edit")
+	r.approved = r.commit("feature edits " + path)
+	return r
+}
+
+func TestIncrementalReview_BaseMovementInADocsFileCarries(t *testing.T) {
+	t.Parallel()
+	r := newDocsCarryRepo(t, "NOTES.md", nil)
+	r.onMain(func() { r.editLine("NOTES.md", 7, "main edit near the feature") })
+	r.mergeMain()
+	h := newCarryHarness(t, r, nil)
+	prior := h.recordPrior(t, approvedReview{head: r.approved})
+	assertCarried(t, h, prior)
+}
+
+func TestIncrementalReview_BaseMovementInAGeneratedFileCarries(t *testing.T) {
+	t.Parallel()
+	r := newDocsCarryRepo(t, "gen.txt", func(r *carryRepo) {
+		r.write(".gitattributes", "gen.txt linguist-generated\n")
+	})
+	r.onMain(func() { r.editLine("gen.txt", 7, "regenerated on main") })
+	r.mergeMain()
+	h := newCarryHarness(t, r, nil)
+	prior := h.recordPrior(t, approvedReview{head: r.approved})
+	assertCarried(t, h, prior)
+}
+
+// The generated list is read from the base, so a branch cannot mark a file
+// generated to escape the full review its base movement forces.
+func TestIncrementalReview_ABranchOnlyGeneratedListDoesNotExempt(t *testing.T) {
+	t.Parallel()
+	r := newDocsCarryRepo(t, "gen.txt", nil)
+	r.write(".nm-triage-generated", "gen.txt\n")
+	r.approved = r.commit("branch marks gen.txt generated")
+	r.onMain(func() { r.editLine("gen.txt", 7, "main edit near the feature") })
+	r.mergeMain()
+	h := newCarryHarness(t, r, nil)
+	h.recordPrior(t, approvedReview{head: r.approved})
+	assertFull(t, h, "touches reviewed code in gen.txt")
+}

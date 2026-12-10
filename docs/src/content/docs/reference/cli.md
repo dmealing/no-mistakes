@@ -329,7 +329,7 @@ no-mistakes axi triage --holds
 
 The change's tier is its strictest changed file: `DOCS` (prose and agent configuration only: run with `--skip test,lint,document`), `TEST` (tests, plus docs: `--skip document`), `CODE` (anything else: a full run), or `RISK` (a code file on a risk path such as migrations, auth, crypto, payments, build manifests, workflows or deploy config: a full run and an independent review first). A repository adds risk globs, one per line, in `.nm-triage-risk`; its own `scripts/nm-triage.sh`, when present, decides the tier instead, for both `axi triage` and the `axi run` pre-run check (a risk path still lifts it to `RISK`; not consulted with `--base`). When that script fails, times out, or prints no `TIER:` line, a one-line `repo_script` note says so and the built-in tier is used.
 
-The output is TOON: the tier, the review class, and the production-line and excluded-line counts, the run command, the pre-run review advice, the bundling facts (the other branches of the project in validation and whether the change is small), conflicts, and a `verdict` of `go` or `stop` with the rules of the [pre-run check](#pre-run-check) that `axi run` applies. It exits 3 on `stop`. As advice that never stops a run, it also test-merges the branch with its base and with every other open, non-draft GitHub pull request of the repository. Test merges write nothing to any repository.
+The output is TOON: the tier, the review class, the `gate` advice, and the production-line and excluded-line counts, the run command, the pre-run review advice, the bundling facts (the other branches of the project in validation and whether the change is small), conflicts, and a `verdict` of `go` or `stop` with the rules of the [pre-run check](#pre-run-check) that `axi run` applies. It exits 3 on `stop`. As advice that never stops a run, it also test-merges the branch with its base and with every other open, non-draft GitHub pull request of the repository. Test merges write nothing to any repository.
 
 The `review` line says which first review the change gets, and how much room is left before the next bundle limit ([production lines](#production-lines) only):
 
@@ -340,6 +340,8 @@ The `review` line says which first review the change gets, and how much room is 
 - `strong - 700 production lines; past 600, room to 1,000`, and `strong - 1,240 production lines; over the 1,000-line bundle limit`.
 
 The first word is the class (`cheap` or `strong`); an agent wrapper that routes the first review by class reads it from here, so the 300-line threshold has one owner. TOON quotes the value when it contains a comma.
+
+The `gate` line is `skip` for a `DOCS` or `TEST` tier, or a `CODE` change with a `cheap` review and 100 [production lines](#production-lines) or fewer, and `run` otherwise; a risk path makes the review strong, so it always runs. It is advice for a caller's ship rule, read from one field: neither `axi triage` nor `axi run` skips the gate on it.
 
 `notes` is bundle-shape advice. It never stops a run and never changes the exit code:
 

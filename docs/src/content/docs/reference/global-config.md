@@ -106,6 +106,7 @@ review:
   path_instructions: []
   inline_fixes: true
   round_cap: 2
+  max_fix_rounds: 0
   coverage_first_round_only: true
   incremental: true
 
@@ -1301,6 +1302,22 @@ An `error` finding, an `ask-user` finding, or an incomplete coverage record park
 The round count, like the `auto_fix.review` budget, is cumulative across a validation restart at Review within the same run, so a revalidated Review gets neither a fresh cap nor a fresh first-round coverage pass.
 `0` turns the cap off, leaving the loop bounded by `auto_fix.review` and the repository's `review.max_fix_rounds` as before. A negative value is rejected. It is global-only, like [`review.inline_fixes`](#reviewinline_fixes).
 
+### review.max_fix_rounds
+
+The machine default for the repository key [`review.max_fix_rounds`](/no-mistakes/reference/repo-config/#reviewmax_fix_rounds), for repositories whose trusted `.no-mistakes.yaml` does not set it.
+
+| | |
+|---|---|
+| Type | non-negative integer |
+| Default | `0` (unlimited) |
+
+```yaml
+review:
+  max_fix_rounds: 1 # one fix round and its rereview, then park
+```
+
+A trusted repository value always wins, including an explicit `0` (unlimited); a pushed branch's value is never read. The limit behaves exactly as the repository key describes. A negative or fractional value is rejected. A [`repository_overrides`](#repository_overrides) entry cannot set it.
+
 ### review.coverage_first_round_only
 
 Runs the automatic focused coverage pass on the first review round only.
@@ -1337,7 +1354,7 @@ The reviewer is told which run approved which head and gets that review's findin
 When the new head adds no reviewable work (only a clean base merge, or the same head again), the step completes without an agent turn, approving the new head, with an `info` notice `review-carried` that reads `review carried from run <id> at <sha>` on the step result and on the Review line of the PR body. The earlier run's unresolved findings stay listed beside that notice in the PR body, and the Review entry of an incremental Review says it reviewed only the changes since the approval and lists those findings too.
 A full Review runs instead, and the step log says why, when any of these holds:
 
-- the base changes since the approved head touch a file the approved review changed within 3 lines of a reviewed hunk, or touch such a file without line hunks (binary, mode, or type change)
+- the base changes since the approved head touch a file the approved review changed within 3 lines of a reviewed hunk, or touch such a file without line hunks (binary, mode, or type change). Files [`axi triage`](/no-mistakes/reference/cli/#production-lines) classes as docs or generated are exempt, with the generated evidence (`.nm-triage-generated`, the root `.gitattributes`, generator headers) read from the base commit, never from the branch; a conflicting merge in them still forces a full Review
 - the approved head is not an ancestor of the new head (a rebase, force-push, or rewrite), or does not merge cleanly with the base
 - the branch has no Review that completed with an approval (a revalidation revokes a run's approval, so it is not carried)
 - the explicit `--intent` differs from the approved run's, the PR base branch differs, or the run's [per-run Pi profile](#per-run-pi-profiles) (`--model`/`--effort`) or `--verification-plan` content is not the approved run's

@@ -66,6 +66,9 @@ func newAxiTriageCmd() *cobra.Command {
 			"fixes at 301-450 production lines (just-over-cheap-limit). Sizes only decide\n" +
 			"which small fixes pool together: one coherent change ships whole, never\n" +
 			"split or trimmed to fit.\n\n" +
+			"gate: skip for a DOCS or TEST tier, or CODE with a cheap review and 100\n" +
+			"production lines or fewer; run otherwise. It is advice for the caller's\n" +
+			"ship rule: triage and `axi run` never skip the gate on it.\n\n" +
 			"Production lines are hand-written source. Docs, tests, fixtures (fixtures/\n" +
 			"or testdata/ directories), generated code, lockfiles and spec or registry\n" +
 			"JSON (*.json under spec/, specs/, registry/, schema/, schemas/) never count;\n" +
@@ -381,6 +384,7 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		{Key: "base", Value: fmt.Sprintf("%s (%s)", shortSHA(base), baseRef)},
 		{Key: "tier", Value: string(tier)},
 		{Key: "review", Value: triage.ReviewLine(tier, change)},
+		{Key: "gate", Value: triage.GateFor(tier, change)},
 		{Key: "files", Value: len(change.Files)},
 		{Key: "production_files", Value: change.ProductionFiles},
 		{Key: "production_lines", Value: change.ProductionLines},
