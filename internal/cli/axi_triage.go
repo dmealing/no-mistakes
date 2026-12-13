@@ -32,17 +32,19 @@ func newAxiTriageCmd() *cobra.Command {
 		Short: "Pre-run check: classify the change and print one verdict (skip, go, or stop)",
 		Long: "Classifies the current branch's change by the paths it touches and prints one\n" +
 			"verdict: skip, go, or stop.\n\n" +
-			"When gate is skip (DOCS or TEST tier, or CODE with a cheap review, 100\n" +
-			"production lines or fewer and no dependency manifest or lockfile), verdict is\n" +
-			"skip (exit 0) with no run or pre_run field and no stops: the change needs\n" +
-			"local tests only and ships without a gate run. Bundling stops do not apply to\n" +
-			"a change that needs no run. `axi run` keeps its own behavior if invoked\n" +
-			"explicitly, with all stop checks unchanged.\n\n" +
-			"When gate is run, it prints the run command with the right --skip, the\n" +
-			"pre-run review advice, and the bundling facts: how many other branches of this\n" +
-			"project are in validation now and whether this is a small change. It then\n" +
-			"applies the rules `axi run` also applies before starting a NEW run, printing\n" +
-			"verdict: go (exit 0) when clear or verdict: stop (exit 3) when any holds:\n" +
+			"When gate is skip (DOCS or TEST tier), verdict is skip (exit 0) with no run\n" +
+			"or pre_run field and no stops: the change needs local tests only and ships\n" +
+			"without a gate run. Bundling stops do not apply to a change that needs no run.\n" +
+			"`axi run` keeps its own behavior if invoked explicitly, with all stop checks\n" +
+			"unchanged.\n\n" +
+			"When gate is review (CODE with a cheap review, 100 production lines or fewer\n" +
+			"and no dependency manifest or lockfile) or run, it prints the run command with\n" +
+			"the right --skip (--skip test,lint,document for gate: review, so run the local\n" +
+			"tests first), the pre-run review advice, and the bundling facts: how many\n" +
+			"other branches of this project are in validation now and whether this is a\n" +
+			"small change. It then applies the rules `axi run` also applies before starting\n" +
+			"a NEW run, printing verdict: go (exit 0) when clear or verdict: stop (exit 3)\n" +
+			"when any holds:\n" +
 			"  hold                      a fleet-wide hold on new runs is active\n" +
 			"                            (<NM_HOME>/hold, written by the local install);\n" +
 			"                            it cannot be overridden\n" +
@@ -72,10 +74,12 @@ func newAxiTriageCmd() *cobra.Command {
 			"is on a risk path (risk-path-in-small-change). Sizes only decide\n" +
 			"which small fixes pool together: one coherent change ships whole, never\n" +
 			"split or trimmed to fit.\n\n" +
-			"gate: skip for a DOCS or TEST tier, or CODE with a cheap review, 100\n" +
-			"production lines or fewer and no dependency manifest or lockfile; run\n" +
-			"otherwise. When gate is skip, verdict is skip with no run command and no\n" +
-			"stops; `axi run` keeps its own behavior if invoked explicitly.\n\n" +
+			"gate: skip for a DOCS or TEST tier; review for CODE with a cheap review, 100\n" +
+			"production lines or fewer and no dependency manifest or lockfile (review only,\n" +
+			"with --skip test,lint,document; run the local tests first); run otherwise.\n" +
+			"When gate is skip, verdict is skip with no run command and no stops; review\n" +
+			"and run both apply the stop rules and print verdict: go or verdict: stop.\n" +
+			"`axi run` keeps its own behavior if invoked explicitly.\n\n" +
 			"Production lines are hand-written source. Docs, tests, fixtures (fixtures/\n" +
 			"or testdata/ directories), generated code, lockfiles and spec or registry\n" +
 			"JSON (*.json under spec/, specs/, registry/, schema/, schemas/) never count;\n" +
@@ -92,7 +96,7 @@ func newAxiTriageCmd() *cobra.Command {
 			"Tiers (the strictest changed file wins):\n" +
 			"  DOCS  prose / agent config only -> --skip test,lint,document\n" +
 			"  TEST  tests (+ docs) only       -> --skip document\n" +
-			"  CODE  anything else             -> full run\n" +
+			"  CODE  anything else             -> full run (or --skip test,lint,document when gate is review)\n" +
 			"  RISK  CODE on a risk path       -> full run + an independent review first\n" +
 			"A repository may add risk globs in .nm-triage-risk, and its own\n" +
 			"scripts/nm-triage.sh tier wins over the built-in one here and in\n" +
@@ -154,7 +158,7 @@ func newAxiTriageCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&base, "base", "", "measure the change from this commit or ref instead of the merge base with the base branch")
 	cmd.Flags().StringVar(&baseBranch, "base-branch", "", "the run's base branch, as passed to `axi run --base-branch` (default: the repository's default branch)")
-	cmd.Flags().BoolVar(&skipOnly, "skip-only", false, "print only the --skip value (empty for CODE and RISK)")
+	cmd.Flags().BoolVar(&skipOnly, "skip-only", false, "print only the --skip value (matches the run command; empty for full runs)")
 	cmd.Flags().BoolVar(&conflictsOnly, "conflicts", false, "run only the conflict checks (exit 0 clean, 3 conflicts, 2 cannot check)")
 	cmd.Flags().StringVar(&head, "head", "", "with --conflicts: check this ref instead of HEAD")
 	cmd.Flags().BoolVar(&postMerge, "post-merge", false, "judge HEAD as one merge of the base on top of a validated head (exit 0 no new run, 4 new run)")
@@ -369,7 +373,11 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		return nil
 	}
 	tier := res.Tier
+	gate := triage.GateFor(tier, change)
 	skip := triage.SkipFor(tier)
+	if gate == "review" {
+		skip = triage.ReviewOnlySkip
+	}
 	if skipOnly {
 		fmt.Fprintln(cmd.OutOrStdout(), skip)
 		return nil
@@ -386,7 +394,6 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		unchecked = append(unchecked, "branches in validation: "+res.LanesErr.Error())
 	}
 
-	gate := triage.GateFor(tier, change)
 	skipGate := gate == "skip"
 	summary := []toon.Field{
 		{Key: "branch", Value: env.branch},
@@ -449,6 +456,9 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		help = append(help, "This change needs local tests only and ships without a gate run.")
 	} else {
 		help = append(help, triageStopHelp(res)...)
+		if gate == "review" {
+			help = append(help, "Run the local tests first, because this run only reviews.")
+		}
 	}
 	help = append(help, triageHeldHelp(res, time.Now(), env.holdMax, skipGate)...)
 	if len(help) > 0 {

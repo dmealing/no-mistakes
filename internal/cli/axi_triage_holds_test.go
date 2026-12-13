@@ -198,7 +198,7 @@ func TestAxiTriageAndStatusReportAnOverdueHold(t *testing.T) {
 	commitLines(t, "a.go", 20, "fix: one thing")
 
 	out := runAxiTriageForTest(t)
-	if !strings.Contains(out, "fm/stale (20 lines, web, 5h00m, hold overdue)") || !strings.Contains(out, "A hold is overdue") || !strings.Contains(out, "verdict: skip") {
+	if !strings.Contains(out, "fm/stale (20 lines, web, 5h00m, hold overdue)") || !strings.Contains(out, "A hold is overdue") || !strings.Contains(out, "gate: review") || !strings.Contains(out, "verdict: go") {
 		t.Fatalf("axi triage does not report the overdue hold:\n%s", out)
 	}
 

@@ -411,15 +411,32 @@ func commitFile(t *testing.T, rel, body, msg string) {
 }
 
 var (
-	topLevelRunField    = regexp.MustCompile(`(?m)^run:`)
+	topLevelRunField    = regexp.MustCompile(`(?m)^run:\s*(.*)$`)
 	topLevelPreRunField = regexp.MustCompile(`(?m)^pre_run:`)
 	topLevelStopsField  = regexp.MustCompile(`(?m)^stops(\[|:)`)
+	runSkipFlag         = regexp.MustCompile(`--skip\s+(\S+)`)
 )
 
+// runSkipIn extracts the --skip value from the top-level `run:` line of an
+// `axi triage` report, or "" when `run:` carries no --skip flag.
+func runSkipIn(t *testing.T, out string) string {
+	t.Helper()
+	m := topLevelRunField.FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no top-level run field:\n%s", out)
+	}
+	if sm := runSkipFlag.FindStringSubmatch(m[1]); sm != nil {
+		return sm[1]
+	}
+	return ""
+}
+
 // TestAxiTriageVerdictOneAnswer verifies the single-answer contract across
-// every skip and run class: skip prints gate: skip and verdict: skip with no
-// run/pre_run/stops fields and exit 0; run prints gate: run, verdict: go, and
-// the run command.
+// every skip, review, and run class: skip prints gate: skip and verdict: skip
+// with no run/pre_run/stops fields and exit 0; review prints gate: review,
+// verdict: go, --skip test,lint,document matching --skip-only, and a help line
+// to run local tests first; run prints gate: run, verdict: go, and a full run
+// command.
 func TestAxiTriageVerdictOneAnswer(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -446,12 +463,20 @@ func TestAxiTriageVerdictOneAnswer(t *testing.T) {
 			wantSkipOnly: "document",
 		},
 		{
-			name:         "small cheap code",
+			name:         "1 production line",
+			file:         "widget.go",
+			body:         "// line\n",
+			wantGate:     "review",
+			wantVerdict:  "go",
+			wantSkipOnly: "test,lint,document",
+		},
+		{
+			name:         "100 production lines",
 			file:         "widget.go",
 			body:         strings.Repeat("// line\n", triage.GateSkipLines),
-			wantGate:     "skip",
-			wantVerdict:  "skip",
-			wantSkipOnly: "",
+			wantGate:     "review",
+			wantVerdict:  "go",
+			wantSkipOnly: "test,lint,document",
 		},
 		{
 			name:         "101 production lines",
@@ -497,6 +522,16 @@ func TestAxiTriageVerdictOneAnswer(t *testing.T) {
 			if topLevelStopsField.MatchString(out) {
 				t.Fatalf("unexpected stops field:\n%s", out)
 			}
+
+			skipOut, err := runAxiTriageRawForTest(t, true)
+			if err != nil {
+				t.Fatalf("--skip-only error: %v", err)
+			}
+			gotSkipOnly := strings.TrimSpace(skipOut)
+			if gotSkipOnly != tc.wantSkipOnly {
+				t.Fatalf("--skip-only = %q, want %q", gotSkipOnly, tc.wantSkipOnly)
+			}
+
 			if tc.wantVerdict == "skip" {
 				if topLevelRunField.MatchString(out) {
 					t.Fatalf("skip verdict must not print run field:\n%s", out)
@@ -514,15 +549,16 @@ func TestAxiTriageVerdictOneAnswer(t *testing.T) {
 				if !topLevelPreRunField.MatchString(out) {
 					t.Fatalf("go verdict must print pre_run field:\n%s", out)
 				}
-			}
-
-			// --skip-only stays unchanged for every class.
-			skipOut, err := runAxiTriageRawForTest(t, true)
-			if err != nil {
-				t.Fatalf("--skip-only error: %v", err)
-			}
-			if got := strings.TrimSpace(skipOut); got != tc.wantSkipOnly {
-				t.Fatalf("--skip-only = %q, want %q", got, tc.wantSkipOnly)
+				if gotRunSkip := runSkipIn(t, out); gotRunSkip != gotSkipOnly {
+					t.Fatalf("run command --skip = %q, --skip-only = %q (must match):\n%s", gotRunSkip, gotSkipOnly, out)
+				}
+				hasReviewOnlyHelp := strings.Contains(out, "Run the local tests first, because this run only reviews.")
+				if tc.wantGate == "review" && !hasReviewOnlyHelp {
+					t.Fatalf("gate: review missing local-tests-first help line:\n%s", out)
+				}
+				if tc.wantGate == "run" && hasReviewOnlyHelp {
+					t.Fatalf("gate: run must not print review-only help line:\n%s", out)
+				}
 			}
 
 			// Explicit `axi run` still starts on a skip-class change.
@@ -536,11 +572,12 @@ func TestAxiTriageVerdictOneAnswer(t *testing.T) {
 }
 
 // TestAxiTriageSkipClassWithSiblingInValidation verifies that bundling stops
-// do not apply to a skip-class change in `axi triage` (verdict: skip, exit 0,
-// no stops), while `axi run` keeps its stop check unchanged (exit 3).
+// do not apply to a skip-class change (DOCS/TEST) in `axi triage` (verdict:
+// skip, exit 0, no stops), while `axi run` keeps its stop check unchanged
+// (exit 3).
 func TestAxiTriageSkipClassWithSiblingInValidation(t *testing.T) {
 	launched, _ := triageRunFixture(t, "lane-a")
-	commitLines(t, "widget.go", 50, "fix: small display tweak")
+	commitFile(t, "widget_test.go", "package widget\n// test\n", "test: cover widget")
 
 	out, err := runAxiTriageRawForTest(t, false)
 	if err != nil {
@@ -566,6 +603,35 @@ func TestAxiTriageSkipClassWithSiblingInValidation(t *testing.T) {
 	}
 	if len(*launched) != 0 {
 		t.Fatalf("stopped axi run still launched: %v", *launched)
+	}
+}
+
+// TestAxiTriageReviewClassWithSiblingStops confirms that gate: review changes
+// (small cheap code, 100 production lines or fewer) apply stop rules and exit
+// codes like any run, while still printing --skip test,lint,document and the
+// local-tests-first help line.
+func TestAxiTriageReviewClassWithSiblingStops(t *testing.T) {
+	triageRunFixture(t, "lane-a")
+	commitLines(t, "widget.go", 50, "fix: small display tweak")
+
+	out, err := runAxiTriageRawForTest(t, false)
+	if code, ok := err.(*exitError); !ok || code.code != triageStopExitCode {
+		t.Fatalf("axi triage err = %v, want exit %d:\n%s", err, triageStopExitCode, out)
+	}
+	if !strings.Contains(out, "gate: review") || !strings.Contains(out, "verdict: stop") || !topLevelStopsField.MatchString(out) {
+		t.Fatalf("want gate: review, verdict: stop, and stops:\n%s", out)
+	}
+	if !strings.Contains(out, string(triage.RuleSmallWithSibling)) || !strings.Contains(out, "Do NOT start the run") {
+		t.Fatalf("want small-change-with-sibling stop and stop help:\n%s", out)
+	}
+	if got := runSkipIn(t, out); got != triage.ReviewOnlySkip {
+		t.Fatalf("run --skip = %q, want %q:\n%s", got, triage.ReviewOnlySkip, out)
+	}
+	if !topLevelPreRunField.MatchString(out) {
+		t.Fatalf("want pre_run field for gate: review:\n%s", out)
+	}
+	if !strings.Contains(out, "Run the local tests first, because this run only reviews.") {
+		t.Fatalf("want local-tests-first help line for gate: review:\n%s", out)
 	}
 }
 
