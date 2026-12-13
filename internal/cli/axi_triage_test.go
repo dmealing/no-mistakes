@@ -384,3 +384,206 @@ func TestAxiTriageDoesNotCountGeneratedCodeOrFixtures(t *testing.T) {
 		t.Fatalf("a mostly generated change must start:\n%s", res)
 	}
 }
+
+func runAxiTriageRawForTest(t *testing.T, skipOnly bool) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	err := runAxiTriage(cmd, triageOptions{offline: true}, skipOnly)
+	return out.String(), err
+}
+
+func commitFile(t *testing.T, rel, body, msg string) {
+	t.Helper()
+	wd, _ := os.Getwd()
+	full := filepath.Join(wd, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliGit(t, wd, "add", rel)
+	cliGit(t, wd, "commit", "-m", msg)
+}
+
+var (
+	topLevelRunField    = regexp.MustCompile(`(?m)^run:`)
+	topLevelPreRunField = regexp.MustCompile(`(?m)^pre_run:`)
+	topLevelStopsField  = regexp.MustCompile(`(?m)^stops(\[|:)`)
+)
+
+// TestAxiTriageVerdictOneAnswer verifies the single-answer contract across
+// every skip and run class: skip prints gate: skip and verdict: skip with no
+// run/pre_run/stops fields and exit 0; run prints gate: run, verdict: go, and
+// the run command.
+func TestAxiTriageVerdictOneAnswer(t *testing.T) {
+	cases := []struct {
+		name         string
+		file         string
+		body         string
+		wantGate     string
+		wantVerdict  string
+		wantSkipOnly string
+	}{
+		{
+			name:         "docs",
+			file:         "README.md",
+			body:         "# Notes\nSome docs.\n",
+			wantGate:     "skip",
+			wantVerdict:  "skip",
+			wantSkipOnly: "test,lint,document",
+		},
+		{
+			name:         "test",
+			file:         "widget_test.go",
+			body:         "package widget\n// test\n",
+			wantGate:     "skip",
+			wantVerdict:  "skip",
+			wantSkipOnly: "document",
+		},
+		{
+			name:         "small cheap code",
+			file:         "widget.go",
+			body:         strings.Repeat("// line\n", triage.GateSkipLines),
+			wantGate:     "skip",
+			wantVerdict:  "skip",
+			wantSkipOnly: "",
+		},
+		{
+			name:         "101 production lines",
+			file:         "widget.go",
+			body:         strings.Repeat("// line\n", triage.GateSkipLines+1),
+			wantGate:     "run",
+			wantVerdict:  "go",
+			wantSkipOnly: "",
+		},
+		{
+			name:         "risk path",
+			file:         "internal/auth/token.go",
+			body:         "package auth\n// token\n",
+			wantGate:     "run",
+			wantVerdict:  "go",
+			wantSkipOnly: "",
+		},
+		{
+			name:         "dependency manifest",
+			file:         "go.mod",
+			body:         "module example.com/widget\n\ngo 1.25\n",
+			wantGate:     "run",
+			wantVerdict:  "go",
+			wantSkipOnly: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			launched, _ := triageRunFixture(t)
+			commitFile(t, tc.file, tc.body, "change: "+tc.name)
+
+			out, err := runAxiTriageRawForTest(t, false)
+			if err != nil {
+				t.Fatalf("axi triage exited with error %v:\n%s", err, out)
+			}
+			if !strings.Contains(out, "gate: "+tc.wantGate) {
+				t.Fatalf("missing gate: %s:\n%s", tc.wantGate, out)
+			}
+			if !strings.Contains(out, "verdict: "+tc.wantVerdict) {
+				t.Fatalf("missing verdict: %s:\n%s", tc.wantVerdict, out)
+			}
+			if topLevelStopsField.MatchString(out) {
+				t.Fatalf("unexpected stops field:\n%s", out)
+			}
+			if tc.wantVerdict == "skip" {
+				if topLevelRunField.MatchString(out) {
+					t.Fatalf("skip verdict must not print run field:\n%s", out)
+				}
+				if topLevelPreRunField.MatchString(out) {
+					t.Fatalf("skip verdict must not print pre_run field:\n%s", out)
+				}
+				if !strings.Contains(out, "local tests only") || !strings.Contains(out, "without a gate run") {
+					t.Fatalf("skip verdict missing local-tests-only help line:\n%s", out)
+				}
+			} else {
+				if !topLevelRunField.MatchString(out) || !strings.Contains(out, "no-mistakes axi run") {
+					t.Fatalf("go verdict must print run command:\n%s", out)
+				}
+				if !topLevelPreRunField.MatchString(out) {
+					t.Fatalf("go verdict must print pre_run field:\n%s", out)
+				}
+			}
+
+			// --skip-only stays unchanged for every class.
+			skipOut, err := runAxiTriageRawForTest(t, true)
+			if err != nil {
+				t.Fatalf("--skip-only error: %v", err)
+			}
+			if got := strings.TrimSpace(skipOut); got != tc.wantSkipOnly {
+				t.Fatalf("--skip-only = %q, want %q", got, tc.wantSkipOnly)
+			}
+
+			// Explicit `axi run` still starts on a skip-class change.
+			if tc.wantVerdict == "skip" {
+				if runOut, _ := runAxiRunForTriageTest(t, nil); len(*launched) == 0 {
+					t.Fatalf("explicit axi run on skip-class change did not start:\n%s", runOut)
+				}
+			}
+		})
+	}
+}
+
+// TestAxiTriageSkipClassWithSiblingInValidation verifies that bundling stops
+// do not apply to a skip-class change in `axi triage` (verdict: skip, exit 0,
+// no stops), while `axi run` keeps its stop check unchanged (exit 3).
+func TestAxiTriageSkipClassWithSiblingInValidation(t *testing.T) {
+	launched, _ := triageRunFixture(t, "lane-a")
+	commitLines(t, "widget.go", 50, "fix: small display tweak")
+
+	out, err := runAxiTriageRawForTest(t, false)
+	if err != nil {
+		t.Fatalf("axi triage on skip-class with sibling exited %v, want 0:\n%s", err, out)
+	}
+	if !strings.Contains(out, "gate: skip") || !strings.Contains(out, "verdict: skip") {
+		t.Fatalf("want gate: skip and verdict: skip:\n%s", out)
+	}
+	if topLevelRunField.MatchString(out) || topLevelPreRunField.MatchString(out) || topLevelStopsField.MatchString(out) {
+		t.Fatalf("skip-class with sibling must omit run, pre_run, and stops:\n%s", out)
+	}
+	if strings.Contains(out, "Do NOT start the run") {
+		t.Fatalf("skip-class must not print stop help:\n%s", out)
+	}
+
+	// Explicit `axi run` still enforces small-change-with-sibling.
+	runOut, runErr := runAxiRunForTriageTest(t, nil)
+	if code, ok := runErr.(*exitError); !ok || code.code != triageStopExitCode {
+		t.Fatalf("axi run err = %v, want exit %d:\n%s", runErr, triageStopExitCode, runOut)
+	}
+	if !strings.Contains(runOut, "verdict: stop") || !strings.Contains(runOut, string(triage.RuleSmallWithSibling)) {
+		t.Fatalf("axi run did not preserve small-change-with-sibling stop:\n%s", runOut)
+	}
+	if len(*launched) != 0 {
+		t.Fatalf("stopped axi run still launched: %v", *launched)
+	}
+}
+
+// TestAxiTriageRunClassWithSiblingStillStops confirms that gate: run changes
+// over 100 production lines still produce verdict: stop (exit 3) when a
+// bundling stop applies.
+func TestAxiTriageRunClassWithSiblingStillStops(t *testing.T) {
+	triageRunFixture(t, "lane-a")
+	commitLines(t, "widget.go", 150, "fix: medium change")
+
+	out, err := runAxiTriageRawForTest(t, false)
+	if code, ok := err.(*exitError); !ok || code.code != triageStopExitCode {
+		t.Fatalf("axi triage err = %v, want exit %d:\n%s", err, triageStopExitCode, out)
+	}
+	if !strings.Contains(out, "gate: run") || !strings.Contains(out, "verdict: stop") || !topLevelStopsField.MatchString(out) {
+		t.Fatalf("want gate: run, verdict: stop, and stops:\n%s", out)
+	}
+	if !topLevelRunField.MatchString(out) || !topLevelPreRunField.MatchString(out) {
+		t.Fatalf("want run and pre_run fields for gate: run:\n%s", out)
+	}
+}

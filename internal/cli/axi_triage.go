@@ -29,13 +29,20 @@ func newAxiTriageCmd() *cobra.Command {
 	var skipOnly, conflictsOnly, postMerge, offline, hold, release, holds bool
 	cmd := &cobra.Command{
 		Use:   "triage",
-		Short: "Pre-run check: classify the change, print the run command, and say whether a new run may start",
-		Long: "Classifies the current branch's change by the paths it touches and prints the\n" +
-			"run command with the right --skip, the pre-run review advice, and the\n" +
-			"bundling facts: how many other branches of this project are in validation\n" +
-			"now and whether this is a small change.\n\n" +
-			"It then applies the rules `axi run` also applies before starting a NEW run,\n" +
-			"and prints verdict: stop (exit 3) when any holds:\n" +
+		Short: "Pre-run check: classify the change and print one verdict (skip, go, or stop)",
+		Long: "Classifies the current branch's change by the paths it touches and prints one\n" +
+			"verdict: skip, go, or stop.\n\n" +
+			"When gate is skip (DOCS or TEST tier, or CODE with a cheap review, 100\n" +
+			"production lines or fewer and no dependency manifest or lockfile), verdict is\n" +
+			"skip (exit 0) with no run or pre_run field and no stops: the change needs\n" +
+			"local tests only and ships without a gate run. Bundling stops do not apply to\n" +
+			"a change that needs no run. `axi run` keeps its own behavior if invoked\n" +
+			"explicitly, with all stop checks unchanged.\n\n" +
+			"When gate is run, it prints the run command with the right --skip, the\n" +
+			"pre-run review advice, and the bundling facts: how many other branches of this\n" +
+			"project are in validation now and whether this is a small change. It then\n" +
+			"applies the rules `axi run` also applies before starting a NEW run, printing\n" +
+			"verdict: go (exit 0) when clear or verdict: stop (exit 3) when any holds:\n" +
 			"  hold                      a fleet-wide hold on new runs is active\n" +
 			"                            (<NM_HOME>/hold, written by the local install);\n" +
 			"                            it cannot be overridden\n" +
@@ -66,8 +73,9 @@ func newAxiTriageCmd() *cobra.Command {
 			"which small fixes pool together: one coherent change ships whole, never\n" +
 			"split or trimmed to fit.\n\n" +
 			"gate: skip for a DOCS or TEST tier, or CODE with a cheap review, 100\n" +
-			"production lines or fewer and no dependency manifest or lockfile; run otherwise. It is advice for the caller's\n" +
-			"ship rule: triage and `axi run` never skip the gate on it.\n\n" +
+			"production lines or fewer and no dependency manifest or lockfile; run\n" +
+			"otherwise. When gate is skip, verdict is skip with no run command and no\n" +
+			"stops; `axi run` keeps its own behavior if invoked explicitly.\n\n" +
 			"Production lines are hand-written source. Docs, tests, fixtures (fixtures/\n" +
 			"or testdata/ directories), generated code, lockfiles and spec or registry\n" +
 			"JSON (*.json under spec/, specs/, registry/, schema/, schemas/) never count;\n" +
@@ -378,12 +386,14 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		unchecked = append(unchecked, "branches in validation: "+res.LanesErr.Error())
 	}
 
+	gate := triage.GateFor(tier, change)
+	skipGate := gate == "skip"
 	summary := []toon.Field{
 		{Key: "branch", Value: env.branch},
 		{Key: "base", Value: fmt.Sprintf("%s (%s)", shortSHA(base), baseRef)},
 		{Key: "tier", Value: string(tier)},
 		{Key: "review", Value: triage.ReviewLine(tier, change)},
-		{Key: "gate", Value: triage.GateFor(tier, change)},
+		{Key: "gate", Value: gate},
 		{Key: "files", Value: len(change.Files)},
 		{Key: "production_files", Value: change.ProductionFiles},
 		{Key: "production_lines", Value: change.ProductionLines},
@@ -400,10 +410,14 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 	}
 	fields := []toon.Field{
 		{Key: "triage", Value: toon.NewObject(summary...)},
-		{Key: "run", Value: triageRunCommand(skip, opts.baseBranch)},
-		{Key: "pre_run", Value: triage.PreRunAdvice(tier, change.ProductionLines)},
-		triageBundlingField(res, env.d != nil),
 	}
+	if !skipGate {
+		fields = append(fields,
+			toon.Field{Key: "run", Value: triageRunCommand(skip, opts.baseBranch)},
+			toon.Field{Key: "pre_run", Value: triage.PreRunAdvice(tier, change.ProductionLines)},
+		)
+	}
+	fields = append(fields, triageBundlingField(res, env.d != nil))
 	fields = append(fields, triageHeldFields(res, time.Now(), env.holdMax)...)
 	if res.Hold != nil {
 		fields = append(fields, toon.Field{Key: "hold", Value: res.Hold.String()})
@@ -421,7 +435,7 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		fields = append(fields, toon.Field{Key: "unchecked", Value: unchecked})
 	}
 	fields = append(fields, triageNotesFields(res)...)
-	fields = append(fields, triageVerdictFields(res)...)
+	fields = append(fields, triageVerdictFields(res, skipGate)...)
 	var help []string
 	for _, c := range advisory {
 		switch c.Kind {
@@ -431,13 +445,17 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 			help = append(help, fmt.Sprintf("The branch conflicts with %s: report it to whoever dispatched you (fold the branches into one, or wait for that PR to merge, then merge the base).", c.Label))
 		}
 	}
-	help = append(help, triageStopHelp(res)...)
-	help = append(help, triageHeldHelp(res, time.Now(), env.holdMax)...)
+	if skipGate {
+		help = append(help, "This change needs local tests only and ships without a gate run.")
+	} else {
+		help = append(help, triageStopHelp(res)...)
+	}
+	help = append(help, triageHeldHelp(res, time.Now(), env.holdMax, skipGate)...)
 	if len(help) > 0 {
 		fields = append(fields, toon.Field{Key: "help", Value: help})
 	}
 	emitDoc(cmd, fields...)
-	if len(res.Stops) > 0 {
+	if !skipGate && len(res.Stops) > 0 {
 		return &exitError{code: triageStopExitCode}
 	}
 	return nil
@@ -516,7 +534,10 @@ func triageNotesFields(res triage.Result) []toon.Field {
 	return []toon.Field{{Key: "notes", Value: rows}}
 }
 
-func triageVerdictFields(res triage.Result) []toon.Field {
+func triageVerdictFields(res triage.Result, skipGate bool) []toon.Field {
+	if skipGate {
+		return []toon.Field{{Key: "verdict", Value: "skip"}}
+	}
 	if len(res.Stops) == 0 {
 		return []toon.Field{{Key: "verdict", Value: "go"}}
 	}
@@ -754,7 +775,7 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 	gate := &newRunTriage{key: key, branch: branch, folded: res.Folded}
 	if len(res.Stops) > 0 {
 		if reason == "" || !res.Overridable() {
-			fields := triageVerdictFields(res)
+			fields := triageVerdictFields(res, false)
 			fields = append([]toon.Field{{Key: "error", Value: "pre-run check stopped this new run"}, {Key: "triage", Value: toon.NewObject(facts...)}}, fields...)
 			fields = append(fields, toon.Field{Key: "help", Value: triageStopHelp(res)})
 			emitDoc(cmd, fields...)

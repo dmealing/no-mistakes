@@ -54,9 +54,9 @@ func triageHeldFields(res triage.Result, now time.Time, max time.Duration) []too
 }
 
 // triageHeldHelp says what to do about the hold list.
-func triageHeldHelp(res triage.Result, now time.Time, max time.Duration) []string {
+func triageHeldHelp(res triage.Result, now time.Time, max time.Duration, skipGate bool) []string {
 	var help []string
-	if len(res.Fitting) > 0 {
+	if !skipGate && len(res.Fitting) > 0 {
 		help = append(help, "A held fix fits this branch: merge its branch into this one so one run validates both (its hold drops out when this run starts), or override the held-sibling stop with a reason.")
 	}
 	overdue := false
