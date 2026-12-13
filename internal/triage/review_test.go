@@ -230,7 +230,8 @@ func TestGateFor(t *testing.T) {
 	}{
 		{"docs", TierDocs, Change{}, "skip"},
 		{"test", TierTest, Change{ProductionLines: 0}, "skip"},
-		{"small cheap code", TierCode, Change{ProductionLines: GateSkipLines}, "skip"},
+		{"1 line cheap code", TierCode, Change{ProductionLines: 1}, "review"},
+		{"small cheap code at limit", TierCode, Change{ProductionLines: GateSkipLines}, "review"},
 		{"cheap code over the gate limit", TierCode, Change{ProductionLines: GateSkipLines + 1}, "run"},
 		{"small code on a risk path", TierCode, Change{ProductionLines: 5, RiskPaths: []string{"auth.go"}}, "run"},
 		{"risk tier", TierRisk, Change{ProductionLines: 5}, "run"},
@@ -239,7 +240,7 @@ func TestGateFor(t *testing.T) {
 		{"small lockfile-only change", TierCode, Change{Files: []string{"web/package-lock.json"}}, "run"},
 		{"small nested manifest edit", TierCode, Change{ProductionLines: 3, Files: []string{"backend/setup.py"}}, "run"},
 		{"small nested Gemfile edit", TierCode, Change{ProductionLines: 3, Files: []string{"services/x/Gemfile"}}, "run"},
-		{"small code with no manifest", TierCode, Change{ProductionLines: 3, Files: []string{"backend/setup_helpers.py"}}, "skip"},
+		{"small code with no manifest", TierCode, Change{ProductionLines: 3, Files: []string{"backend/setup_helpers.py"}}, "review"},
 	} {
 		if got := GateFor(tc.tier, tc.c); got != tc.want {
 			t.Errorf("%s: GateFor = %q, want %q", tc.name, got, tc.want)

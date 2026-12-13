@@ -30,21 +30,28 @@ func ReviewFor(tier Tier, c Change) ReviewClass {
 }
 
 // GateSkipLines is the most production lines a cheap-review CODE change may
-// have and still need no gate run.
+// have and still run review-only (gate: review, skipping test, lint, and
+// document).
 const GateSkipLines = 100
 
+// ReviewOnlySkip is the --skip value for a gate: review run, which keeps the
+// review and skips test, lint, and document.
+const ReviewOnlySkip = "test,lint,document"
+
 // GateFor is the `gate:` value of a triage report: skip when the change is a
-// DOCS or TEST tier, or CODE with a cheap review, at most GateSkipLines
-// production lines and no dependency manifest or lockfile; run otherwise. A
-// risk path makes the review strong, so it always runs. `axi triage` turns
-// skip into verdict: skip with no run command; `axi run` still starts when
+// DOCS or TEST tier; review for CODE with a cheap review, at most
+// GateSkipLines production lines and no dependency manifest or lockfile; run
+// otherwise. A risk path makes the review strong, so it always runs.
+// `axi triage` turns skip into verdict: skip with no run command; review and
+// run both apply stop rules and print verdict: go or verdict: stop, with
+// review carrying --skip test,lint,document. `axi run` still starts when
 // invoked explicitly.
 func GateFor(tier Tier, c Change) string {
 	switch {
 	case tier == TierDocs, tier == TierTest:
 		return "skip"
 	case tier == TierCode && ReviewFor(tier, c) == ReviewCheap && c.ProductionLines <= GateSkipLines && !touchesDependencies(c):
-		return "skip"
+		return "review"
 	}
 	return "run"
 }
