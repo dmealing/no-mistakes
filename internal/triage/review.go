@@ -36,8 +36,9 @@ const GateSkipLines = 100
 // GateFor is the `gate:` value of a triage report: skip when the change is a
 // DOCS or TEST tier, or CODE with a cheap review, at most GateSkipLines
 // production lines and no dependency manifest or lockfile; run otherwise. A
-// risk path makes the review strong, so it always runs. It is advice for the
-// caller's ship rule; triage never skips the gate itself.
+// risk path makes the review strong, so it always runs. `axi triage` turns
+// skip into verdict: skip with no run command; `axi run` still starts when
+// invoked explicitly.
 func GateFor(tier Tier, c Change) string {
 	switch {
 	case tier == TierDocs, tier == TierTest:
