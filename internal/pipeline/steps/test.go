@@ -536,10 +536,11 @@ Rules:
 		findings.Summary = strings.TrimSpace(strings.Join([]string{baselineSummary, findings.Summary}, "\n"))
 	}
 
-	// test.inconclusive_policy: warn lets an inconclusive verdict complete as
-	// a note, but only when the configured suite ran and passed at this head
-	// and nothing else is wrong: no failed scenario and no blocking finding.
+	// Carried findings join first, so a blocking one counts below.
 	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items)...)
+	// test.inconclusive_policy: warn lets an inconclusive verdict complete as
+	// a note, but only when the configured suite ran and passed
+	// and nothing else is wrong: no failed scenario and no blocking finding.
 	softenInconclusive := sctx.Config.Test.InconclusiveWarns() && testCmd != "" && baselineExitCode == 0 &&
 		!hasFailedScenario(findings.Scenarios) && !hasBlockingFindings(findings.Items)
 	findings.Items = append(findings.Items, verdictFindings(findings, softenInconclusive)...)
