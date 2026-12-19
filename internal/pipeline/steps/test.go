@@ -539,10 +539,10 @@ Rules:
 	// test.inconclusive_policy: warn lets an inconclusive verdict complete as
 	// a note, but only when the configured suite ran and passed at this head
 	// and nothing else is wrong: no failed scenario and no blocking finding.
+	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items)...)
 	softenInconclusive := sctx.Config.Test.InconclusiveWarns() && testCmd != "" && baselineExitCode == 0 &&
 		!hasFailedScenario(findings.Scenarios) && !hasBlockingFindings(findings.Items)
 	findings.Items = append(findings.Items, verdictFindings(findings, softenInconclusive)...)
-	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items)...)
 
 	needsApproval := hasBlockingFindings(findings.Items)
 	autoFixable := needsApproval

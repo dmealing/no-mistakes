@@ -383,3 +383,42 @@ func TestDocumentStep_NoOpFindingsDoNotPark(t *testing.T) {
 		})
 	}
 }
+
+// A blocking finding carried from an earlier round counts as "something else
+// blocks", so warn must not turn the inconclusive verdict into a note.
+func TestTestStep_InconclusiveWarnKeepsVerdictBlockingWithCarriedFinding(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	gitCmd(t, dir, "checkout", "--detach", headSHA)
+	ag := &mockAgent{
+		name: "test",
+		runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+			return &agent.Result{Output: json.RawMessage(inconclusiveFindingsJSON)}, nil
+		},
+	}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: "exit 0"})
+	sctx.Config.Test.InconclusivePolicy = config.TestInconclusiveWarn
+	sctx.Fixing = true
+	sctx.AutoFixRound = true
+	sctx.PreviousFindings = `{"findings":[{"id":"test-2","severity":"error","action":"auto-fix","description":"broken"}],"summary":"broken"}`
+	sctx.DeferredFindings = `{"findings":[{"id":"test-3","severity":"warning","action":"ask-user","description":"confirm this check should exist"}],"summary":"broken"}`
+
+	outcome, err := (&TestStep{}).Execute(sctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range findings.Items {
+		if item.Category != types.FindingCategoryTestVerdict {
+			continue
+		}
+		if item.Severity != types.FindingSeverityWarning || item.Action != types.ActionAskUser {
+			t.Fatalf("verdict finding = %+v, want a blocking ask-user warning", item)
+		}
+		return
+	}
+	t.Fatalf("the inconclusive verdict must be recorded: %s", outcome.Findings)
+}
