@@ -161,10 +161,14 @@ func logBlockedVerification(sctx *pipeline.StepContext, blocked string, produced
 	}
 }
 
-// hasBlockingFindings returns true if any finding has error or warning severity.
+// hasBlockingFindings returns true if any finding has error severity, or
+// warning severity with an action other than no-op. A warning the agent itself
+// marked no-op is an informational note and never parks a gate; an error always
+// blocks, even when mistakenly tagged no-op (fail closed). The executor's
+// pipeline.hasBlockingFindingsJSON applies the same rule to a findings payload.
 func hasBlockingFindings(items []Finding) bool {
 	for _, f := range items {
-		if f.Severity == "error" || f.Severity == "warning" {
+		if types.FindingBlocks(f) {
 			return true
 		}
 	}

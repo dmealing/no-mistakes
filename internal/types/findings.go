@@ -147,6 +147,12 @@ const FindingIDReviewFixRoundsExhausted = "review-fix-rounds-exhausted"
 // only on a completed step; an error or ask-user finding never gets it.
 const FindingIDReviewRoundCapNotes = "review-round-cap-notes"
 
+// FindingIDGatePolicyNotes is the info notice a step completed by
+// gate_policy: safe_auto carries: the findings beside it were all mechanical
+// (no error, ask-user finding, refusal, or Test failure) and were left
+// unresolved as notes instead of parking for the driving worker.
+const FindingIDGatePolicyNotes = "gate-policy-notes"
+
 // FindingIDReviewCarried is the info notice a Review step completes on when it
 // carried the branch's earlier approval instead of reviewing: the new head
 // adds no reviewable branch work to the approved head, apart from base
@@ -820,4 +826,19 @@ func (f Finding) ActionOrDefault() string {
 		return ActionAskUser
 	}
 	return f.Action
+}
+
+// FindingBlocks reports whether a finding parks a gate: any error, and any
+// warning whose effective action is not no-op. A warning the agent marked
+// no-op is an informational note. An error always blocks, even one tagged
+// no-op, so a mislabelled failure fails closed.
+func FindingBlocks(f Finding) bool {
+	switch f.Severity {
+	case FindingSeverityError:
+		return true
+	case FindingSeverityWarning:
+		return f.ActionOrDefault() != ActionNoOp
+	default:
+		return false
+	}
 }

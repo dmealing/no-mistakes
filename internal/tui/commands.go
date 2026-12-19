@@ -136,6 +136,11 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if step.StepName == types.StepReview && pipeline.HasIntentConformanceRefusal(m.stepFindings[step.StepName]) {
 		return nil
 	}
+	// An ask-user finding needs a person's decision: yolo never hands one
+	// to the fixer or approves around it, exactly as axi --yes does not.
+	if pipeline.HasAskUserFindings(m.stepFindings[step.StepName]) {
+		return nil
+	}
 	if !m.approvalReady(step) {
 		return nil
 	}
@@ -143,6 +148,11 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 		m.yoloFixed[step.StepName] = true
 		m.resetFindingSelection(step.StepName)
 		return m.respondCmd(types.ActionFix)
+	}
+	// Approving a Test gate over a failure needs an operator's reason, which
+	// yolo cannot give; the daemon would refuse it anyway.
+	if pipeline.TestApprovalFailure(step.StepName, m.stepFindings[step.StepName]) != "" {
+		return nil
 	}
 	m.yoloApproved[step.StepName] = true
 	return m.respondCmd(types.ActionApprove)

@@ -209,7 +209,9 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
 		}
 	}
 
-	needsApproval := len(docFindings.Items) > 0
+	// Informational and no-op notes stay on the step and in the PR, but only
+	// a blocking finding parks the gate (hasBlockingFindings).
+	needsApproval := hasBlockingFindings(docFindings.Items)
 	findingsJSON, _ := json.Marshal(docFindings)
 
 	sctx.Log(fmt.Sprintf("document findings: %d unresolved items", len(docFindings.Items)))

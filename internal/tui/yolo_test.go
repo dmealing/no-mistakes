@@ -129,13 +129,55 @@ func TestModel_Yolo_UnreadableQuestionHistorySendsNoAutomaticResponse(t *testing
 	}
 }
 
-// A review gate carrying ORDINARY findings is still yolo's to fix, so the guard
-// must key on the question category and nothing broader.
+// An ask-user finding needs a person's decision: yolo never hands it to the
+// fixer or approves around it, at the initial gate or at fix_review, exactly
+// as axi --yes does not (pipeline.HasAskUserFindings).
+func TestModel_Yolo_AskUserFindingSendsNoAutomaticResponse(t *testing.T) {
+	for _, status := range []types.StepStatus{types.StepStatusAwaitingApproval, types.StepStatusFixReview} {
+		t.Run(string(status), func(t *testing.T) {
+			sock, client, snapshot := captureRespond(t)
+			run := testRun()
+			run.Steps[0].Status = status
+			fj := `{"findings":[{"id":"review-1","severity":"warning","description":"design choice","action":"ask-user"},{"id":"review-2","severity":"warning","description":"objective","action":"auto-fix"}],"summary":"2 issues"}`
+			run.Steps[0].FindingsJSON = &fj
+			m := NewModel(sock, client, run)
+			m.yoloMode = true
+			if cmd := m.maybeAutoApproveCmd(); cmd != nil {
+				t.Fatalf("yolo sent a response at a gate holding an ask-user finding")
+			}
+			if calls := snapshot(); len(calls) != 0 {
+				t.Fatalf("unexpected automatic responses: %+v", calls)
+			}
+		})
+	}
+}
+
+// Yolo never approves a Test gate over a failure: approval there needs an
+// operator's reason (pipeline.TestApprovalFailure), which yolo cannot give.
+func TestModel_Yolo_TestFailureIsNeverAutoApproved(t *testing.T) {
+	sock, client, snapshot := captureRespond(t)
+	run := testRun()
+	run.Steps[0].StepName = types.StepTest
+	run.Steps[0].Status = types.StepStatusFixReview
+	fj := `{"findings":[{"id":"test-1","severity":"error","category":"test-command","description":"configured test command failed","action":"auto-fix"}],"summary":"red"}`
+	run.Steps[0].FindingsJSON = &fj
+	m := NewModel(sock, client, run)
+	m.yoloMode = true
+	if cmd := m.maybeAutoApproveCmd(); cmd != nil {
+		t.Fatalf("yolo sent a response at a failing Test fix_review gate")
+	}
+	if calls := snapshot(); len(calls) != 0 {
+		t.Fatalf("unexpected automatic responses: %+v", calls)
+	}
+}
+
+// A review gate carrying ORDINARY auto-fix findings is still yolo's to fix, so
+// the question guard must key on the question category and nothing broader.
 func TestModel_Yolo_OrdinaryReviewFindingsAreStillFixed(t *testing.T) {
 	sock, client, snapshot := captureRespond(t)
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusAwaitingApproval
-	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"design choice","action":"ask-user"}],"summary":"1 issue"}`
+	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"design choice","action":"auto-fix"}],"summary":"1 issue"}`
 	run.Steps[0].FindingsJSON = &fj
 	m := NewModel(sock, client, run)
 	m.yoloMode = true
@@ -258,7 +300,7 @@ func TestModel_Yolo_FixesActionableFindings(t *testing.T) {
 
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusAwaitingApproval
-	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"design choice","action":"ask-user"}],"summary":"1 issue"}`
+	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"design choice","action":"auto-fix"}],"summary":"1 issue"}`
 	run.Steps[0].FindingsJSON = &fj
 	m := NewModel(sock, client, run)
 	m.yoloMode = true
@@ -289,7 +331,7 @@ func TestModel_Yolo_FixesAllActionableFindingsDespiteManualDeselection(t *testin
 
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusAwaitingApproval
-	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"first","action":"ask-user"},{"id":"review-2","severity":"warning","description":"second","action":"ask-user"}],"summary":"2 issues"}`
+	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"first","action":"auto-fix"},{"id":"review-2","severity":"warning","description":"second","action":"auto-fix"}],"summary":"2 issues"}`
 	run.Steps[0].FindingsJSON = &fj
 	m := NewModel(sock, client, run)
 	m.yoloMode = true
@@ -349,7 +391,7 @@ func TestModel_Yolo_ApprovesFixReviewAfterFixingOnce(t *testing.T) {
 
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusAwaitingApproval
-	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"design choice","action":"ask-user"}],"summary":"1 issue"}`
+	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"design choice","action":"auto-fix"}],"summary":"1 issue"}`
 	run.Steps[0].FindingsJSON = &fj
 	m := NewModel(sock, client, run)
 	m.yoloMode = true
@@ -389,7 +431,7 @@ func TestModel_Yolo_ApprovesExistingFixReviewWithoutPriorFix(t *testing.T) {
 
 	run := testRun()
 	run.Steps[0].Status = types.StepStatusFixReview
-	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"still here","action":"ask-user"}],"summary":"1 issue"}`
+	fj := `{"findings":[{"id":"review-1","severity":"warning","description":"still here","action":"auto-fix"}],"summary":"1 issue"}`
 	run.Steps[0].FindingsJSON = &fj
 	m := NewModel(sock, client, run)
 	m.yoloMode = true

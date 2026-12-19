@@ -932,8 +932,9 @@ func TestDriveRun_YesLeavesAnOpenReviewQuestionAwaitingAnAnswer(t *testing.T) {
 	}
 }
 
-// A gate with no review question is unaffected: --yes still resolves ordinary
-// ask-user findings as standing consent, which is what it is for.
+// The review-question carve-out keys on the category alone: an ordinary
+// ask-user finding is not a review question (--yes stands aside at it on its
+// own predicate, HasAskUserFindings), and neither is a question- ID prefix.
 func TestDriveRun_YesStillResolvesAGateWithoutAReviewQuestion(t *testing.T) {
 	findings := `{"findings":[{"id":"f1","severity":"warning","description":"ordinary finding","action":"ask-user"}],"summary":"one issue"}`
 	parsed, err := types.ParseFindingsJSON(findings)

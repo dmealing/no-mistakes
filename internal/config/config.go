@@ -247,6 +247,18 @@ type GlobalConfig struct {
 	CIMode           CIMode        `yaml:"-"`
 	StepQuietWarning time.Duration `yaml:"-"`
 	StepStallTimeout time.Duration `yaml:"-"`
+	// GatePolicy is gate_policy: "park" (the default) parks every gate the
+	// pipeline cannot settle on its own configuration, and "safe_auto" lets
+	// the daemon run objective auto-fix rounds and complete mechanical
+	// leftovers without the driving worker, never answering a finding that
+	// needs a human. Global-only: it describes how this machine's operator
+	// drives runs, never a repository policy.
+	GatePolicy GatePolicy `yaml:"-"`
+	// ParkStaleWarning is park_stale_warning: once a gate has been parked
+	// this long without a response the daemon logs one stale-park warning and
+	// axi status reports park_stale. 0 (the default) is off. Alert only: it
+	// never cancels, approves, or answers anything. Global-only.
+	ParkStaleWarning time.Duration `yaml:"-"`
 	// BundleHoldMax is the age past which a held fix is overdue; 0 never
 	// marks one overdue. Global-only: the hold list is machine-wide.
 	BundleHoldMax time.Duration `yaml:"-"`
@@ -345,6 +357,8 @@ type globalConfigRaw struct {
 	BabysitTimeout            string                     `yaml:"babysit_timeout"`
 	StepQuietWarning          string                     `yaml:"step_quiet_warning"`
 	StepStallTimeout          string                     `yaml:"step_stall_timeout"`
+	GatePolicy                string                     `yaml:"gate_policy"`
+	ParkStaleWarning          string                     `yaml:"park_stale_warning"`
 	BundleHoldMax             string                     `yaml:"bundle_hold_max"`
 	TestSlots                 *int                       `yaml:"test_slots"`
 	AgentTimeout              string                     `yaml:"agent_timeout"`
@@ -1066,6 +1080,8 @@ type Config struct {
 	CIMode                    CIMode
 	StepQuietWarning          time.Duration
 	StepStallTimeout          time.Duration
+	GatePolicy                GatePolicy
+	ParkStaleWarning          time.Duration
 	TestSlots                 int
 	AgentTimeout              time.Duration
 	AgentCrashRetries         int
@@ -1388,6 +1404,19 @@ type TestRaw struct {
 	// Like instructions it is trusted-only (see EffectiveRepoConfig): a pushed
 	// branch must not be able to switch off the validation of itself.
 	LiveEvidence *bool `yaml:"live_evidence"`
+	// InconclusivePolicy decides what an inconclusive live-validation verdict
+	// does when the configured commands.test passed and nothing failed:
+	// "park" (the default) parks for an operator decision, "warn" records the
+	// verdict as an informational note and the step completes. Settable in the
+	// global config and, like live_evidence, trusted-only from a repository.
+	InconclusivePolicy *string `yaml:"inconclusive_policy"`
+	// RetryOnFailure re-runs a failing configured commands.test once on the
+	// unchanged head when its exit code is an infrastructure or signal code
+	// (124 timeout, 134 SIGABRT, 137 SIGKILL, 143 SIGTERM). 0 (the default)
+	// never retries, and an ordinary test failure is never retried. Settable
+	// in the global config and trusted-only from a repository: it spends a
+	// second suite run.
+	RetryOnFailure *int `yaml:"retry_on_failure"`
 }
 
 // EvidenceRaw is the YAML representation of test-evidence settings.
@@ -1444,6 +1473,23 @@ type Test struct {
 	// SkipLiveEvidence is true only when test.live_evidence is explicitly
 	// false, so a zero-value Test keeps the live-evidence agent.
 	SkipLiveEvidence bool
+	// InconclusivePolicy is test.inconclusive_policy; "" means park.
+	InconclusivePolicy string
+	// RetryOnFailure is test.retry_on_failure: how many times (0 or 1) a
+	// configured commands.test that failed with an infrastructure or signal
+	// exit code is re-run on the unchanged head.
+	RetryOnFailure int
+}
+
+// Test inconclusive-verdict policies (test.inconclusive_policy).
+const (
+	TestInconclusivePark = "park"
+	TestInconclusiveWarn = "warn"
+)
+
+// InconclusiveWarns reports whether test.inconclusive_policy is "warn".
+func (t Test) InconclusiveWarns() bool {
+	return t.InconclusivePolicy == TestInconclusiveWarn
 }
 
 // Evidence is the resolved test-evidence config. When StoreInRepo is true, the
@@ -1803,6 +1849,20 @@ test_agent_timeout: "30m"
 # non-positive duration to disable the inactivity kill.
 step_stall_timeout: "1h"
 
+# How the daemon treats a gate the configured auto_fix budget cannot settle.
+# "park" (the default) parks it for the driving worker. "safe_auto" runs one
+# objective auto-fix round on review and test even when auto_fix is 0 (fixing
+# only auto-fix findings and deferring ask-user ones), and completes a gate
+# whose remaining findings are mechanical (no error, no ask-user finding, no
+# refusal, no Test failure, complete Review coverage), recording them as notes.
+# A finding that needs a human always parks under every policy.
+# gate_policy: park
+
+# Log one warning, and report park_stale in axi status, once a gate has been
+# parked this long without a response. Alert only: it never cancels, approves,
+# or answers a gate. Unset, "off", or any non-positive duration disables it.
+# park_stale_warning: "30m"
+
 # A fix held with "no-mistakes axi triage --hold" (to ride with a later run of
 # the same project) is reported as "hold overdue" by axi triage and axi status
 # once it has been held this long. Set to "off" or any non-positive duration to
@@ -2105,6 +2165,14 @@ intent:
 #     local_root: /var/lib/no-mistakes/evidence
 #     retention: 720h
 #     max_runs: 50
+#   # "warn" lets an inconclusive live-validation verdict complete as a note
+#   # when the configured commands.test passed and nothing failed; "park"
+#   # (default) parks it for a decision.
+#   inconclusive_policy: park
+#   # 1 re-runs a failing commands.test once on the unchanged head, but only
+#   # for an infrastructure or signal exit code (124, 134, 137, 143). 0 is the
+#   # default; an ordinary test failure is never retried.
+#   retry_on_failure: 0
 
 # Local review evaluation corpus, used by "no-mistakes eval" to compare
 # agent candidates, pinned to an explicit model and reasoning effort, against
@@ -2799,6 +2867,7 @@ func DefaultGlobalConfig() *GlobalConfig {
 		CIMode:                  DefaultCIMode,
 		StepQuietWarning:        DefaultStepQuietWarning,
 		StepStallTimeout:        DefaultStepStallTimeout,
+		GatePolicy:              GatePolicyPark,
 		BundleHoldMax:           DefaultBundleHoldMax,
 		TestSlots:               DefaultTestSlots,
 		AgentTimeout:            DefaultAgentTimeout,
@@ -3163,6 +3232,18 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 			return nil, err
 		}
 		cfg.StepStallTimeout = d
+	}
+	gatePolicy, err := parseGatePolicy(raw.GatePolicy)
+	if err != nil {
+		return nil, err
+	}
+	cfg.GatePolicy = gatePolicy
+	if raw.ParkStaleWarning != "" {
+		d, err := parseDisableableDuration("park_stale_warning", raw.ParkStaleWarning)
+		if err != nil {
+			return nil, err
+		}
+		cfg.ParkStaleWarning = d
 	}
 	if raw.BundleHoldMax != "" {
 		d, err := parseDisableableDuration("bundle_hold_max", raw.BundleHoldMax)
@@ -3814,6 +3895,11 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		// test.live_evidence decides whether the gate validates the branch
 		// beyond its own test command, so it is trusted-only for the same reason.
 		effective.Test.LiveEvidence = trusted.Test.LiveEvidence
+		// test.inconclusive_policy decides whether an inconclusive verdict
+		// parks, and test.retry_on_failure spends a second suite run, so both
+		// are trusted-only for the same reason.
+		effective.Test.InconclusivePolicy = trusted.Test.InconclusivePolicy
+		effective.Test.RetryOnFailure = trusted.Test.RetryOnFailure
 		// pr.base_branch controls where the contributor's PR lands, so it is
 		// trusted-only unless the repository explicitly opts into pushed
 		// settings alongside commands and agent selection. TitleFormat is a
@@ -3845,6 +3931,8 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.Test.BaseAttribution = false
 		effective.Test.AllowApproveOverFailure = ""
 		effective.Test.LiveEvidence = nil
+		effective.Test.InconclusivePolicy = nil
+		effective.Test.RetryOnFailure = nil
 		if !allowRepoCommands {
 			effective.PR.BaseBranch = ""
 		}
@@ -3952,6 +4040,12 @@ func applyTestOverrides(dst *Test, src *TestRaw) {
 	}
 	if src.LiveEvidence != nil {
 		dst.SkipLiveEvidence = !*src.LiveEvidence
+	}
+	if src.InconclusivePolicy != nil {
+		dst.InconclusivePolicy = strings.TrimSpace(*src.InconclusivePolicy)
+	}
+	if src.RetryOnFailure != nil {
+		dst.RetryOnFailure = *src.RetryOnFailure
 	}
 	if src.Evidence.StoreInRepo != nil {
 		dst.Evidence.StoreInRepo = *src.Evidence.StoreInRepo
@@ -4146,6 +4240,16 @@ func validateEvalRaw(raw EvalRaw) error {
 // though EffectiveRepoConfig only honors the trusted branch name: a branch
 // carrying an invalid value has to fail before it merges.
 func validateTestRaw(test TestRaw) error {
+	if test.InconclusivePolicy != nil {
+		switch strings.TrimSpace(*test.InconclusivePolicy) {
+		case "", TestInconclusivePark, TestInconclusiveWarn:
+		default:
+			return fmt.Errorf("test.inconclusive_policy must be %q or %q, got %q", TestInconclusivePark, TestInconclusiveWarn, *test.InconclusivePolicy)
+		}
+	}
+	if test.RetryOnFailure != nil && (*test.RetryOnFailure < 0 || *test.RetryOnFailure > 1) {
+		return fmt.Errorf("test.retry_on_failure must be 0 (never retry) or 1 (retry once on an infrastructure or signal exit code), got %d", *test.RetryOnFailure)
+	}
 	if test.Evidence.Branch != nil {
 		if _, err := evidence.NormalizeBranch(*test.Evidence.Branch); err != nil {
 			return fmt.Errorf("test.evidence.branch: %w", err)
@@ -4514,6 +4618,8 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		CIMode:                    global.CIMode,
 		StepQuietWarning:          global.StepQuietWarning,
 		StepStallTimeout:          global.StepStallTimeout,
+		GatePolicy:                global.GatePolicy,
+		ParkStaleWarning:          global.ParkStaleWarning,
 		TestSlots:                 global.TestSlots,
 		AgentTimeout:              global.AgentTimeout,
 		AgentCrashRetries:         global.AgentCrashRetries,

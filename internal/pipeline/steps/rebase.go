@@ -151,8 +151,12 @@ func (s *RebaseStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 		if len(conflictFiles) > 0 {
 			conflictTargets = append(conflictTargets, target)
 			for _, file := range conflictFiles {
+				// A merge conflict is an objective failure the conflict
+				// resolver repairs, so auto_fix.rebase may act on it; left
+				// unset, Action defaults to ask-user and auto-fix never fired.
 				conflictFindings = append(conflictFindings, Finding{
 					Severity:    "warning",
+					Action:      types.ActionAutoFix,
 					File:        file,
 					Description: fmt.Sprintf("merge conflict %s %s", integrationVerb(merging), target),
 				})

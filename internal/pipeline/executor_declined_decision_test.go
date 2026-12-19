@@ -150,9 +150,15 @@ func TestExecutor_RecoveredGateResolutionsWithoutASelectionRecordTheDecline(t *t
 			done := make(chan error, 1)
 			go func() { done <- exec.Resume(context.Background(), run, repo, t.TempDir()) }()
 
+			// Approving a Test gate over an unfixed error needs a reason
+			// (testApprovalRefusal); skip and abort take none here.
+			reason := ""
+			if tc.action == types.ActionApprove {
+				reason = "operator waives the dedup finding"
+			}
 			deadline := time.Now().Add(5 * time.Second)
 			for {
-				if err := exec.Respond(types.StepTest, tc.action, nil); err == nil {
+				if _, err := exec.RespondWithOverrides(types.StepTest, tc.action, nil, nil, nil, nil, reason); err == nil {
 					break
 				}
 				if time.Now().After(deadline) {

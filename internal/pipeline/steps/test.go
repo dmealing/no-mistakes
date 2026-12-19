@@ -254,6 +254,9 @@ Previous test findings to address:
 	var baselineSummary string
 	var baselineExitCode int
 	var attributionSection string
+	// baselineNotes are informational records of a baseline that failed and
+	// then passed (a retry, or a re-run after the evidence turn's commit).
+	var baselineNotes []Finding
 	// baselineHead is the head the configured checks ran at. A fix round above
 	// has already committed and advanced sctx.Run.HeadSHA, so in today's order
 	// it always equals the head the evidence turn validates; the evidence
@@ -268,35 +271,37 @@ Previous test findings to address:
 			sctx.Log(fmt.Sprintf("running tests: %s", testCmd))
 		}
 		baselineHead = sctx.Run.HeadSHA
-		output, results, err := runConfiguredChecks(sctx, "test", testCmd)
+		baseline, err := runTestBaseline(sctx, testCmd, baseSHA)
 		if err != nil {
-			logConfiguredCommandOutput(sctx, output, types.StepTest)
-			return nil, fmt.Errorf("run test command: %w", err)
+			return nil, err
 		}
-		baselineResults = results
-		for _, result := range results {
-			tested = append(tested, result.Command)
-		}
-
-		projectedOutput := logConfiguredCommandOutput(sctx, output, types.StepTest)
-		if failed := failedChecks(results); len(failed) > 0 {
-			for _, result := range failed {
-				baselineFindings = append(baselineFindings, Finding{
-					Severity:    "error",
-					Category:    types.FindingCategoryTestCommand,
-					Description: result.description("test"),
+		// test.retry_on_failure re-runs the suite once on the unchanged head,
+		// and only when every failure is an infrastructure or signal exit
+		// (timeout, SIGABRT, SIGKILL, SIGTERM). An ordinary test failure is a
+		// result, never retried: a flaky test is fixed, not re-rolled.
+		if sctx.Config.Test.RetryOnFailure > 0 && baseline.retryable() {
+			first := baseline.exitCode
+			sctx.Log(fmt.Sprintf("configured test command failed with infrastructure or signal exit code %d; retrying once on the unchanged head (test.retry_on_failure)", first))
+			retried, err := runTestBaseline(sctx, testCmd, baseSHA)
+			if err != nil {
+				return nil, err
+			}
+			if retried.exitCode == 0 {
+				baselineNotes = append(baselineNotes, Finding{
+					Severity:    types.FindingSeverityInfo,
+					Action:      types.ActionNoOp,
+					Description: fmt.Sprintf("configured test command failed with infrastructure or signal exit code %d on its first run and passed when retried once on the unchanged head (test.retry_on_failure)", first),
 				})
 			}
-			baselineSummary = projectedOutput
-			baselineExitCode = failed[0].ExitCode
-			if sctx.Config.Test.BaseAttribution && !failed[0].Local {
-				attribution, err := attributeTestFailures(sctx, testCmd, baseSHA, failed[0].Output)
-				if err != nil {
-					return nil, err
-				}
-				attributionSection = attribution.render()
-				baselineSummary = attributionSection + "\n\n" + baselineSummary
-			}
+			baseline = retried
+		}
+		baselineResults = baseline.results
+		baselineFindings = baseline.findings
+		baselineSummary = baseline.summary
+		baselineExitCode = baseline.exitCode
+		attributionSection = baseline.attribution
+		for _, result := range baselineResults {
+			tested = append(tested, result.Command)
 		}
 	}
 	if repairCut != nil {
@@ -312,6 +317,7 @@ Previous test findings to address:
 		}
 		findings.Items = unselectedTestFindings(sctx, nil)
 		needsApproval := hasBlockingFindings(findings.Items)
+		findings.Items = append(findings.Items, baselineNotes...)
 		for _, f := range newTestsFromFix {
 			findings.Items = append(findings.Items, Finding{
 				Severity:    "info",
@@ -447,6 +453,9 @@ Rules:
 - Always return a non-empty "tested" array describing what you exercised, even when every scenario passes.
 - Only report actionable findings: scenario or test failures, unfixable setup issues, flaky tests you identified, or missing evidence that prevents you from demonstrating the user intent at all.
 - Do NOT report passing tests (whether existing or new), test counts, coverage summaries, or other non-actionable information.
+- Never add a finding that only restates that scenarios were untested or that live validation could not run (for example because it needs paid spend, hardware, or a production service): that belongs in each scenario's reason and in the verdict, and repeating it as a finding parks the step a second time for the same fact.
+- Never report a finding for a problem you already fixed and verified in this turn; describe the fix in testing_summary instead.
+- A check you ran on the base commit, or before your fix, to reproduce a problem is not a scenario result: never record such a pre-fix reproduction as a "fail" scenario.
 - If every scenario passes and there are no issues, return an empty findings array.
 - Set action to "ask-user" when a test failure seems desired and you question the author's intent of having the test in the first place. Set action to "auto-fix" for objective failures that can be safely fixed. Set action to "no-op" for informational notes.
 `+fixEstimateRule+`%s%s`,
@@ -498,16 +507,46 @@ Rules:
 	if _, err := commitAgentFixesWithResult(sctx, types.StepTest, "", "apply changes made during test validation", producer); err != nil {
 		return nil, err
 	}
+	// A failing baseline is stale once the evidence turn has committed a
+	// change: it describes the head before the repair. Re-run the configured
+	// command on the committed head so the gate reports the code it would
+	// publish. A green re-run clears the failure (recorded as a note); a red
+	// one replaces the stale output with the current failure. TestedHeadSHA
+	// stays the head the scenarios ran against: the re-run proves the suite,
+	// not the live scenarios, at the new head.
+	if baselineExitCode != 0 && baselineHead != "" && sctx.Run.HeadSHA != baselineHead {
+		sctx.Log("evidence turn committed changes after the configured test command failed; re-running it on the committed head")
+		rerun, err := runTestBaseline(sctx, testCmd, baseSHA)
+		if err != nil {
+			return nil, err
+		}
+		if rerun.exitCode == 0 {
+			baselineNotes = append(baselineNotes, Finding{
+				Severity:    types.FindingSeverityInfo,
+				Action:      types.ActionNoOp,
+				Description: fmt.Sprintf("configured test command failed (exit code %d) before the evidence turn's changes and passed when re-run on the committed head", baselineExitCode),
+			})
+		}
+		baselineFindings = rerun.findings
+		baselineSummary = rerun.summary
+		baselineExitCode = rerun.exitCode
+	}
 	findings.Items = append(baselineFindings, findings.Items...)
 	if baselineSummary != "" {
 		findings.Summary = strings.TrimSpace(strings.Join([]string{baselineSummary, findings.Summary}, "\n"))
 	}
 
-	findings.Items = append(findings.Items, verdictFindings(findings)...)
+	// test.inconclusive_policy: warn lets an inconclusive verdict complete as
+	// a note, but only when the configured suite ran and passed at this head
+	// and nothing else is wrong: no failed scenario and no blocking finding.
+	softenInconclusive := sctx.Config.Test.InconclusiveWarns() && testCmd != "" && baselineExitCode == 0 &&
+		!hasFailedScenario(findings.Scenarios) && !hasBlockingFindings(findings.Items)
+	findings.Items = append(findings.Items, verdictFindings(findings, softenInconclusive)...)
 	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items)...)
 
 	needsApproval := hasBlockingFindings(findings.Items)
 	autoFixable := needsApproval
+	findings.Items = append(findings.Items, baselineNotes...)
 
 	// Record any new test files the agent wrote as informational (no-op)
 	// findings. Their presence alone is not an actionable problem, so they
@@ -695,23 +734,31 @@ func repositoryTestInstructionsSection(sctx *pipeline.StepContext) string {
 // on the pull request (see the Testing section's scenario table) precisely so
 // that reporting one honestly costs a contributor nothing; making them park
 // would push the agent back towards guessing a pass.
-func verdictFindings(findings Findings) []Finding {
+func verdictFindings(findings Findings, softenInconclusive bool) []Finding {
 	live, total := types.LiveScenarioCounts(findings.Scenarios)
 	coverage := fmt.Sprintf("%d of %d scenarios were driven live against the product", live, total)
 	switch findings.Verdict {
+	case types.TestVerdictInconclusive:
+		if softenInconclusive {
+			return []Finding{{
+				Category:    types.FindingCategoryTestVerdict,
+				Severity:    types.FindingSeverityInfo,
+				Action:      types.ActionNoOp,
+				Description: fmt.Sprintf("live validation verdict: inconclusive (%s)%s; the configured test command passed and no scenario failed, so it is recorded as a note (test.inconclusive_policy: warn)", coverage, untestedScenarioSuffix(findings.Scenarios)),
+			}}
+		}
+		return []Finding{{
+			Category:    types.FindingCategoryTestVerdict,
+			Severity:    types.FindingSeverityWarning,
+			Action:      types.ActionAskUser,
+			Description: fmt.Sprintf("live validation verdict: inconclusive (%s)%s", coverage, untestedScenarioSuffix(findings.Scenarios)),
+		}}
 	case types.TestVerdictNoGo:
 		return []Finding{{
 			Category:    types.FindingCategoryTestVerdict,
 			Severity:    types.FindingSeverityError,
 			Action:      types.ActionAutoFix,
 			Description: fmt.Sprintf("live validation verdict: no-go (%s)%s", coverage, failedScenarioSuffix(findings.Scenarios)),
-		}}
-	case types.TestVerdictInconclusive:
-		return []Finding{{
-			Category:    types.FindingCategoryTestVerdict,
-			Severity:    types.FindingSeverityWarning,
-			Action:      types.ActionAskUser,
-			Description: fmt.Sprintf("live validation verdict: inconclusive (%s)%s", coverage, untestedScenarioSuffix(findings.Scenarios)),
 		}}
 	case types.TestVerdictNoSurface:
 		return []Finding{{
@@ -723,6 +770,80 @@ func verdictFindings(findings Findings) []Finding {
 	default:
 		return nil
 	}
+}
+
+func hasFailedScenario(scenarios []types.TestScenario) bool {
+	for _, scenario := range scenarios {
+		if scenario.Result == types.ScenarioResultFail {
+			return true
+		}
+	}
+	return false
+}
+
+// testBaseline is one run of the configured test checks.
+type testBaseline struct {
+	results     []checkResult
+	findings    []Finding
+	summary     string
+	exitCode    int
+	attribution string
+}
+
+// retryableTestExitCodes are the infrastructure and signal exits
+// test.retry_on_failure may retry: 124 (timeout), 134 (SIGABRT), 137
+// (SIGKILL, typically the OOM killer) and 143 (SIGTERM).
+var retryableTestExitCodes = map[int]bool{124: true, 134: true, 137: true, 143: true}
+
+// retryable reports whether every failed check exited with an infrastructure
+// or signal code. One ordinary failure makes the whole baseline a result.
+func (b testBaseline) retryable() bool {
+	failed := failedChecks(b.results)
+	if len(failed) == 0 {
+		return false
+	}
+	for _, result := range failed {
+		if !retryableTestExitCodes[result.ExitCode] {
+			return false
+		}
+	}
+	return true
+}
+
+// runTestBaseline runs the configured test checks once at the current head
+// and turns each failure into an auto-fix test-command finding: a failing
+// configured command is objective, so auto_fix.test may repair it.
+func runTestBaseline(sctx *pipeline.StepContext, testCmd, baseSHA string) (testBaseline, error) {
+	output, results, err := runConfiguredChecks(sctx, "test", testCmd)
+	if err != nil {
+		logConfiguredCommandOutput(sctx, output, types.StepTest)
+		return testBaseline{}, fmt.Errorf("run test command: %w", err)
+	}
+	baseline := testBaseline{results: results}
+	projectedOutput := logConfiguredCommandOutput(sctx, output, types.StepTest)
+	failed := failedChecks(results)
+	if len(failed) == 0 {
+		return baseline, nil
+	}
+	for _, result := range failed {
+		baseline.findings = append(baseline.findings, Finding{
+			Severity:    "error",
+			Category:    types.FindingCategoryTestCommand,
+			Action:      types.ActionAutoFix,
+			Description: result.description("test"),
+		})
+	}
+	baseline.summary = projectedOutput
+	baseline.exitCode = failed[0].ExitCode
+	if sctx.Config.Test.BaseAttribution && !failed[0].Local {
+		attribution, err := attributeTestFailures(sctx, testCmd, baseSHA, failed[0].Output)
+		if err != nil {
+			return testBaseline{}, err
+		}
+		baseline.attribution = attribution.render()
+		baseline.summary = baseline.attribution + "\n\n" + baseline.summary
+	}
+	return baseline, nil
 }
 
 func failedScenarioSuffix(scenarios []types.TestScenario) string {
