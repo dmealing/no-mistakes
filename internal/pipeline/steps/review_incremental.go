@@ -699,7 +699,7 @@ func reviewCarriedPriorItems(findings types.Findings) []types.Finding {
 	var items []types.Finding
 	for _, item := range findings.Items {
 		switch item.ID {
-		case types.FindingIDReviewCarried, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewFixRoundsExhausted:
+		case types.FindingIDReviewCarried, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewFixRoundsExhausted, types.FindingIDGatePolicyNotes:
 			continue
 		}
 		items = append(items, item)

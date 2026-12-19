@@ -175,7 +175,7 @@ func openFindingFiles(prior Findings, raws ...string) (map[string]bool, bool) {
 
 func isPipelineReviewNotice(id string) bool {
 	switch id {
-	case types.FindingIDReviewFixRoundsExhausted, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewCarried, pipeline.ReviewQuestionsUnreadableFindingID:
+	case types.FindingIDReviewFixRoundsExhausted, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewCarried, types.FindingIDGatePolicyNotes, pipeline.ReviewQuestionsUnreadableFindingID:
 		return true
 	}
 	return false

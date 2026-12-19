@@ -291,6 +291,14 @@ func gateAutoFixEligible(current, previous, deferred string, fixing bool) bool {
 	return len(findings.Items) < priorCount
 }
 
+// HasAskUserFindings reports a gate holding any finding whose effective action
+// is ask-user (an empty action defaults to ask-user). Automatic resolvers
+// (axi --yes, the TUI's yolo mode) read it to stand aside: an ask-user finding
+// needs a person's decision and is never handed to a fixer or approved by one.
+func HasAskUserFindings(raw string) bool {
+	return hasAskUserFindingsJSON(raw)
+}
+
 func hasAskUserFindingsJSON(raw string) bool {
 	if raw == "" {
 		return false
@@ -329,7 +337,7 @@ func hasBlockingFindingsJSON(raw string) bool {
 		return true
 	}
 	for _, item := range findings.Items {
-		if item.Severity == types.FindingSeverityError || item.Severity == types.FindingSeverityWarning {
+		if types.FindingBlocks(item) {
 			return true
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 func TestRebaseStep_ConflictTriesAllTargets(t *testing.T) {
@@ -74,6 +75,15 @@ func TestRebaseStep_ConflictTriesAllTargets(t *testing.T) {
 	}
 	if !strings.Contains(outcome.Findings, "origin/feature") {
 		t.Errorf("expected findings to mention conflict target, got: %s", outcome.Findings)
+	}
+	// Every conflict finding must be auto-fixable, or auto_fix.rebase never
+	// fires: an unset Action defaults to ask-user.
+	conflicts, err := types.ParseFindingsJSON(outcome.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conflicts.Items) == 0 || len(types.AutoFixableFindings(conflicts).Items) != len(conflicts.Items) {
+		t.Fatalf("conflict findings must all be auto-fix, got: %s", outcome.Findings)
 	}
 
 	// The non-conflicting rebase onto origin/main should have succeeded

@@ -184,8 +184,8 @@ func TestExecutor_ReviewRoundCapOff(t *testing.T) {
 // that would complete without the cap anyway keeps its ordinary completion:
 // an info no-op finding, or wording notes after round 1, leave no notice. An
 // info finding the reviewer marked auto-fix would have started a fix round,
-// and a no-op warning would have parked at the gate, so both are noted and
-// carry it.
+// so it is noted and carries it. A no-op warning is an informational note
+// that never parks (types.FindingBlocks), so it completes without one.
 func TestExecutor_ReviewRoundCapNoticeOnlyWhenTheCapBinds(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -195,7 +195,7 @@ func TestExecutor_ReviewRoundCapNoticeOnlyWhenTheCapBinds(t *testing.T) {
 		{"info no-op", `{"findings":[{"id":"R2","severity":"info","file":"other.go","description":"fine as is","action":"no-op","info_kind":"other"}]}`, false},
 		{"wording notes only", `{"findings":[{"id":"R2","severity":"info","file":"other.go","description":"typo in comment","action":"auto-fix","info_kind":"wording"}]}`, false},
 		{"info auto-fix", `{"findings":[{"id":"R2","severity":"info","file":"other.go","description":"rename for clarity","action":"auto-fix","info_kind":"other"}]}`, true},
-		{"no-op warning", `{"findings":[{"id":"R2","severity":"warning","file":"other.go","description":"worth a follow-up","action":"no-op"}]}`, true},
+		{"no-op warning", `{"findings":[{"id":"R2","severity":"warning","file":"other.go","description":"worth a follow-up","action":"no-op"}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database, p, run, repo := setupTest(t)

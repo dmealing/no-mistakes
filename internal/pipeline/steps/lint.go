@@ -222,7 +222,10 @@ Previous lint findings to address:
 	if exitCode != 0 {
 		findings := Findings{
 			Items: []Finding{{
-				Severity:    "warning",
+				Severity: "warning",
+				// A failing configured linter is objective, so auto_fix.lint
+				// may repair it; an unset Action defaults to ask-user.
+				Action:      types.ActionAutoFix,
 				Description: fmt.Sprintf("linter found issues (exit code %d)", exitCode),
 			}},
 			Summary: projectedOutput,

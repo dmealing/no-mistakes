@@ -121,6 +121,9 @@ func runAxiStatus(cmd *cobra.Command, runID string) error {
 		if reason != "" {
 			fields = append(fields, toon.Field{Key: "liveness_reason", Value: reason})
 		}
+		if stale := parkStaleField(env, run, gate.Name, atGate); stale != nil {
+			fields = append(fields, *stale)
+		}
 	}
 	if held := overdueHoldsField(cmd.Context(), env); held != nil {
 		fields = append(fields, *held)
@@ -186,6 +189,21 @@ func runLiveness(env *axiEnv, run *db.Run, steps []*db.StepResult, atGate bool) 
 		}
 	}
 	return runLivenessOK, ""
+}
+
+// parkStaleField reports `park_stale:` once a parked gate has waited longer
+// than park_stale_warning (0 = off), so a supervisor polling axi status can
+// alert on an unattended park. Observability only: liveness stays ok, because
+// a parked gate is progress waiting on its driver, and nothing is cancelled.
+func parkStaleField(env *axiEnv, run *db.Run, gateName string, atGate bool) *toon.Field {
+	if !atGate || run == nil || run.AwaitingAgentSince == nil || env == nil || env.cfg == nil || env.cfg.ParkStaleWarning <= 0 {
+		return nil
+	}
+	parkedFor := time.Duration(nowUnix()-*run.AwaitingAgentSince) * time.Second
+	if parkedFor < env.cfg.ParkStaleWarning {
+		return nil
+	}
+	return &toon.Field{Key: "park_stale", Value: fmt.Sprintf("parked %s at the %s gate without a response (park_stale_warning %s)", parkedFor.Truncate(time.Second), gateName, env.cfg.ParkStaleWarning)}
 }
 
 func stepStallTimeout(env *axiEnv) time.Duration {

@@ -407,6 +407,13 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		e.mu.Unlock()
 		return RespondDispositions{}, errors.New(refusal)
 	}
+	// Approving a Test gate over a failure needs an operator's reason and is
+	// never automatic. Enforced here so every surface - axi, the TUI, IPC,
+	// and recovery after a daemon restart - applies the same rule.
+	if refusal := testApprovalRefusal(e.waitingStep, action, e.waitingFindings, approvalReason, option.Origin); refusal != nil {
+		e.mu.Unlock()
+		return RespondDispositions{}, refusal
+	}
 	response := approvalResponse{
 		origin:             option.Origin.OrUnknown(),
 		action:             action,
@@ -1346,6 +1353,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 	logPath := filepath.Join(logDir, string(stepName)+".log")
 	finalExitCode := 0
 	autoFixLimit := e.autoFixLimit(stepName)
+	safeAuto := e.config != nil && e.config.GatePolicy.SafeAuto()
 	maxReviewFixRounds, reviewFixRounds := 0, 0
 	if stepName == types.StepReview {
 		// Resolve once before any agent runs. Legacy/recovered steps retain
@@ -1501,7 +1509,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 	var pendingVerificationIDs []string
 	selectedOutstandingIDs := state.selectedOutstandingIDs
 	if carryFindings {
-		outstandingFindings = excludeFindingsJSON(state.outstandingFindings, []string{types.FindingIDReviewFixRoundsExhausted, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewCarried})
+		outstandingFindings = excludeFindingsJSON(state.outstandingFindings, []string{types.FindingIDReviewFixRoundsExhausted, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewCarried, types.FindingIDGatePolicyNotes})
 		pendingVerificationIDs = append([]string(nil), state.selectedOutstandingIDs...)
 		// An answer round is a round type the append-only set was not written
 		// for, and it does NOT earn pending-verification entries. A fix round
@@ -1782,7 +1790,7 @@ rounds:
 			outstandingFindings = dropReviewQuestionFindingsJSON(outstandingFindings)
 			// The budget notice is re-derived, never a code finding whose
 			// absent file anchor can prevent positive verification.
-			outstandingFindings = excludeFindingsJSON(outstandingFindings, []string{types.FindingIDReviewFixRoundsExhausted, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewCarried})
+			outstandingFindings = excludeFindingsJSON(outstandingFindings, []string{types.FindingIDReviewFixRoundsExhausted, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewCarried, types.FindingIDGatePolicyNotes})
 			// An answer round retracts by naming ids, never by silence - and
 			// ONLY an answer round. A fix round is held to the coverage rule,
 			// so a retraction it claimed would clear a selected finding no
@@ -1810,19 +1818,6 @@ rounds:
 			reviewFixRounds++
 		}
 		reviewBudgetExhausted := maxReviewFixRounds > 0 && reviewFixRounds >= maxReviewFixRounds
-		// Only remaining findings carry the notice. A coverage-only park has
-		// none, and complete-coverage requires an empty findings list, so the
-		// notice there would strand a continuation that spends no fix round.
-		if reviewBudgetExhausted && findingsCount(effectiveFindings) > 0 {
-			var err error
-			effectiveFindings, err = appendReviewFixRoundLimit(effectiveFindings, reviewFixRounds, maxReviewFixRounds)
-			if err != nil {
-				return false, "", fmt.Errorf("report exhausted Review budget: %w", err)
-			}
-			outcome.NeedsApproval = true
-			writeLog(reviewFixRoundLimitMessage(reviewFixRounds, maxReviewFixRounds))
-		}
-
 		// The global review round cap (review.round_cap) ends the automatic
 		// loop: at the cap no further fix round starts. Remaining findings are
 		// recorded as notes on the step and in the PR when none is an error or
@@ -1832,6 +1827,30 @@ rounds:
 		if stepName == types.StepReview && e.config != nil {
 			reviewRoundCap = e.config.Review.RoundCap
 		}
+		reviewCapReached := reviewRoundCapReached(reviewRoundCap, reviewFixRounds)
+		// Only remaining findings carry the notice. A coverage-only park has
+		// none, and complete-coverage requires an empty findings list, so the
+		// notice there would strand a continuation that spends no fix round.
+		budgetNotice := reviewBudgetExhausted && findingsCount(effectiveFindings) > 0
+		// When review.max_fix_rounds and review.round_cap bind on the same
+		// round, the cap's notes completion decides it. The budget notice is
+		// itself an ask-user finding, so appending it first made every such
+		// round fail reviewRoundCapNotesAllowed and park even with no error,
+		// no ask-user finding and complete coverage. Any of those still parks:
+		// the notice is appended exactly as before.
+		if budgetNotice && reviewCapReached && reviewRoundCapNotesAllowed(effectiveFindings, outcome.ReviewCoverageComplete) {
+			budgetNotice = false
+		}
+		if budgetNotice {
+			var err error
+			effectiveFindings, err = appendReviewFixRoundLimit(effectiveFindings, reviewFixRounds, maxReviewFixRounds)
+			if err != nil {
+				return false, "", fmt.Errorf("report exhausted Review budget: %w", err)
+			}
+			outcome.NeedsApproval = true
+			writeLog(reviewFixRoundLimitMessage(reviewFixRounds, maxReviewFixRounds))
+		}
+
 		// After its first round, a Review whose only remaining findings are
 		// info-severity wording or comment-placement notes completes without
 		// another fix round: the notes stay on the round and the PR body lists
@@ -1839,7 +1858,6 @@ rounds:
 		// weak test, a stale record or anything else is never such a note.
 		wordingNotesOnly := stepName == types.StepReview && roundNum > 1 && onlyWordingNotesJSON(effectiveFindings)
 		completesUncapped := !outcome.NeedsApproval && !hasAskUserFindingsJSON(effectiveFindings) && !hasBlockingFindingsJSON(effectiveFindings) && (!carryFindings || wordingNotesOnly || !hasSelectedFindingsJSON(effectiveFindings, selectedOutstandingIDs))
-		reviewCapReached := reviewRoundCapReached(reviewRoundCap, reviewFixRounds)
 		// The cap binds only on a round it changes: one that would start
 		// another fix round or park on its remaining findings. A round that
 		// completes anyway keeps its ordinary completion and no notice.
@@ -1854,6 +1872,49 @@ rounds:
 			writeLog(reviewRoundCapNotesMessage(reviewRoundCap, findingsCount(effectiveFindings)-1))
 		} else if reviewCapBinds {
 			writeLog(fmt.Sprintf("review round cap reached (%d, review.round_cap): no further fix round; the remaining findings park for a decision", reviewRoundCap))
+		}
+
+		// Decide whether an automatic fix round starts after this one. Only
+		// findings whose action is "auto-fix" are ever handed to the fixer;
+		// the rest stay deferred on the gate. It is decided before the round
+		// is persisted because gate_policy: safe_auto completes a gate only
+		// when no automatic round is coming.
+		autoFixable := outcome.AutoFixable
+		if stepName.IsCustomGate() {
+			autoFixable = gateAutoFixEligible(roundFindings, sctx.PreviousFindings, sctx.DeferredFindings, sctx.Fixing)
+		}
+		if wordingNotesOnly && autoFixable {
+			n := findingsCount(effectiveFindings)
+			writeLog(fmt.Sprintf("round %d left only %d wording or comment-placement %s; no fix round spent, listed in the PR instead", roundNum, n, pluralize(n, "note", "notes")))
+			autoFixable = false
+		}
+		// gate_policy: safe_auto spends one objective fix round on Review and
+		// Test even when their auto_fix budget is 0, unless the gate holds
+		// something only a person can settle; that gate parks first.
+		roundAutoFixLimit := autoFixLimit
+		if safeAuto && roundAutoFixLimit == 0 && safeAutoFixStep(stepName) && !gateNeedsHumanBeforeFix(effectiveFindings) {
+			roundAutoFixLimit = 1
+		}
+		fixableFindings := ""
+		if autoFixable && roundAutoFixLimit > 0 && autoFixAttempts < roundAutoFixLimit && !reviewBudgetExhausted && !reviewCapReached {
+			fixableFindings = autoFixableFindingsJSON(roundFindings)
+			if carryFindings && fixableFindings != "" {
+				fixableFindings = remapFindingIDsJSON(effectiveFindings, fixableFindings)
+			}
+		}
+		// gate_policy: safe_auto completes a gate no automatic round will
+		// touch when every remaining finding is mechanical: no error, no
+		// ask-user finding, no refusal, no Test failure, a zero exit code and,
+		// for Review, complete coverage. The leftovers are recorded as notes.
+		safeAutoNotes := false
+		if safeAuto && fixableFindings == "" && !reviewCapNotes && !completesUncapped && safeAutoMayComplete(stepName, effectiveFindings, outcome.ExitCode, outcome.ReviewCoverageComplete) {
+			var err error
+			effectiveFindings, err = appendGatePolicyNotes(effectiveFindings)
+			if err != nil {
+				return false, "", fmt.Errorf("record gate_policy notes: %w", err)
+			}
+			safeAutoNotes = true
+			writeLog(gatePolicyNotesMessage(findingsCount(effectiveFindings) - 1))
 		}
 
 		if effectiveFindings != "" {
@@ -1904,59 +1965,47 @@ rounds:
 			e.emitRunEvent(ipc.EventRunUpdated, run, repo)
 		}
 
-		// Check if auto-fix should be attempted.
-		// Only auto-fix findings whose action is "auto-fix".
-		// This runs before the NeedsApproval check so that all severity
-		// levels (including "info") get a chance at automatic fixing.
-		autoFixable := outcome.AutoFixable
-		if stepName.IsCustomGate() {
-			autoFixable = gateAutoFixEligible(roundFindings, sctx.PreviousFindings, sctx.DeferredFindings, sctx.Fixing)
-		}
-		if wordingNotesOnly && autoFixable {
-			n := findingsCount(effectiveFindings)
-			writeLog(fmt.Sprintf("round %d left only %d wording or comment-placement %s; no fix round spent, listed in the PR instead", roundNum, n, pluralize(n, "note", "notes")))
-			autoFixable = false
-		}
-		if autoFixable && autoFixLimit > 0 && autoFixAttempts < autoFixLimit && !reviewBudgetExhausted && !reviewCapReached {
-			fixableFindings := autoFixableFindingsJSON(roundFindings)
-			if carryFindings {
-				fixableFindings = remapFindingIDsJSON(effectiveFindings, fixableFindings)
+		// Check if auto-fix should be attempted (decided above). This runs
+		// before the NeedsApproval check so that all severity levels
+		// (including "info") get a chance at automatic fixing.
+		if fixableFindings != "" {
+			autoFixAttempts++
+			telemetry.Track("fix", e.fixTelemetryFields("auto", stepName, findingsCount(fixableFindings), autoFixAttempts))
+			slog.Info("auto-fixing step", "step", stepName, "attempt", autoFixAttempts, "max", roundAutoFixLimit)
+			executionMS += time.Since(phaseStart).Milliseconds()
+			fixCount := findingsCount(fixableFindings)
+			if roundAutoFixLimit != autoFixLimit {
+				writeLog(fmt.Sprintf("gate_policy safe_auto: auto-fix round %d/%d starting after round %d (%d %s; ask-user findings stay deferred)", autoFixAttempts, roundAutoFixLimit, roundNum, fixCount, pluralize(fixCount, "finding", "findings")))
+			} else {
+				writeLog(fmt.Sprintf("auto-fix round %d/%d starting after round %d (%d %s)", autoFixAttempts, roundAutoFixLimit, roundNum, fixCount, pluralize(fixCount, "finding", "findings")))
 			}
-			if fixableFindings != "" {
-				autoFixAttempts++
-				telemetry.Track("fix", e.fixTelemetryFields("auto", stepName, findingsCount(fixableFindings), autoFixAttempts))
-				slog.Info("auto-fixing step", "step", stepName, "attempt", autoFixAttempts, "max", autoFixLimit)
-				executionMS += time.Since(phaseStart).Milliseconds()
-				fixCount := findingsCount(fixableFindings)
-				writeLog(fmt.Sprintf("auto-fix round %d/%d starting after round %d (%d %s)", autoFixAttempts, autoFixLimit, roundNum, fixCount, pluralize(fixCount, "finding", "findings")))
-				if dbErr := e.db.StartStepFixRound(sr.ID, autoFixLimit); dbErr != nil {
-					slog.Warn("failed to start step fix round in db", "step", stepName, "error", dbErr)
-				}
-				if currentRoundID != "" {
-					if idsJSON := findingIDsJSON(fixableFindings); idsJSON != "" {
-						if dbErr := e.db.SetStepRoundSelection(currentRoundID, &idsJSON, db.RoundSelectionSourceAutoFix); dbErr != nil {
-							slog.Warn("failed to record selected finding ids", "step", stepName, "round", roundNum, "error", dbErr)
-						}
+			if dbErr := e.db.StartStepFixRound(sr.ID, roundAutoFixLimit); dbErr != nil {
+				slog.Warn("failed to start step fix round in db", "step", stepName, "error", dbErr)
+			}
+			if currentRoundID != "" {
+				if idsJSON := findingIDsJSON(fixableFindings); idsJSON != "" {
+					if dbErr := e.db.SetStepRoundSelection(currentRoundID, &idsJSON, db.RoundSelectionSourceAutoFix); dbErr != nil {
+						slog.Warn("failed to record selected finding ids", "step", stepName, "round", roundNum, "error", dbErr)
 					}
 				}
-				e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusFixing), "", "", nil)
-				phaseStart = time.Now()
-				sctx.Fixing = true
-				sctx.AutoFixRound = true
-				sctx.FinalizingAnswers = false
-				sctx.SkipFixExecution = false
-				sctx.PreviousFindings = fixableFindings
-				sctx.DeferredFindings = excludeFindingsJSON(effectiveFindings, findingIDList(fixableFindings))
-				if carryFindings {
-					pendingVerificationIDs = combineFindingIDLists(pendingVerificationIDs, findingIDList(fixableFindings))
-					selectedOutstandingIDs = combineFindingIDLists(selectedOutstandingIDs, findingIDList(fixableFindings))
-				}
-				nextTrigger = "auto_fix"
-				continue rounds
 			}
+			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusFixing), "", "", nil)
+			phaseStart = time.Now()
+			sctx.Fixing = true
+			sctx.AutoFixRound = true
+			sctx.FinalizingAnswers = false
+			sctx.SkipFixExecution = false
+			sctx.PreviousFindings = fixableFindings
+			sctx.DeferredFindings = excludeFindingsJSON(effectiveFindings, findingIDList(fixableFindings))
+			if carryFindings {
+				pendingVerificationIDs = combineFindingIDLists(pendingVerificationIDs, findingIDList(fixableFindings))
+				selectedOutstandingIDs = combineFindingIDLists(selectedOutstandingIDs, findingIDList(fixableFindings))
+			}
+			nextTrigger = "auto_fix"
+			continue rounds
 		}
 
-		if reviewCapNotes || completesUncapped {
+		if reviewCapNotes || completesUncapped || safeAutoNotes {
 			// Step completed without needing approval.
 			// Any remaining info-only or non-blocking findings
 			// are acceptable and don't block the pipeline.
@@ -2620,14 +2669,27 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 		}
 	}()
 
+	// park_stale_warning: one alert once the gate has waited this long. It
+	// never changes the wait - the gate stays parked until a response.
+	staleC, stopStale := e.parkStaleTimer()
+	defer stopStale()
+	warnStale := func() {
+		staleC = nil
+		e.warnStalePark(step, sctx)
+	}
+
 	_, reconciles := step.(ApprovalGateReconciler)
 	_, resumes := step.(ApprovalGateResumer)
 	if !reconciles && !resumes {
-		select {
-		case response := <-e.approvalCh:
-			return response, false, nil
-		case <-ctx.Done():
-			return approvalResponse{}, false, context.Cause(ctx)
+		for {
+			select {
+			case response := <-e.approvalCh:
+				return response, false, nil
+			case <-ctx.Done():
+				return approvalResponse{}, false, context.Cause(ctx)
+			case <-staleC:
+				warnStale()
+			}
 		}
 	}
 
@@ -2643,6 +2705,8 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 			return response, false, nil
 		case <-ctx.Done():
 			return approvalResponse{}, false, context.Cause(ctx)
+		case <-staleC:
+			warnStale()
 		case <-timer.C:
 			// A resumer runs first and returns a RESPONSE rather than a
 			// completion, so the gate re-enters its step exactly as it would
@@ -2681,6 +2745,32 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 			timer.Reset(e.gateReconcileInterval)
 		}
 	}
+}
+
+// parkStaleTimer returns a channel that fires once park_stale_warning after
+// the gate parked, or a nil channel (which never fires) when it is off.
+func (e *Executor) parkStaleTimer() (<-chan time.Time, func()) {
+	if e.config == nil || e.config.ParkStaleWarning <= 0 {
+		return nil, func() {}
+	}
+	timer := time.NewTimer(e.config.ParkStaleWarning)
+	return timer.C, func() { timer.Stop() }
+}
+
+// warnStalePark records the one park_stale_warning alert for a gate: in the
+// step log, which supervisors tail, and in the daemon log. Alert only.
+func (e *Executor) warnStalePark(step Step, sctx *StepContext) {
+	msg := ParkStaleMessage(step.Name(), e.config.ParkStaleWarning)
+	slog.Warn("approval gate parked past park_stale_warning", "step", step.Name(), "park_stale_warning", e.config.ParkStaleWarning)
+	if sctx != nil && sctx.Log != nil {
+		sctx.Log(msg)
+	}
+}
+
+// ParkStaleMessage is the gate_park_stale alert text, shared by the step log
+// and axi status so both say the same thing.
+func ParkStaleMessage(step types.StepName, threshold time.Duration) string {
+	return fmt.Sprintf("gate_park_stale: the %s gate has been parked for at least %s without a response (park_stale_warning); it stays parked - nothing is cancelled, approved, or answered automatically", step, threshold)
 }
 
 func (e *Executor) claimGateReconciliation() bool {

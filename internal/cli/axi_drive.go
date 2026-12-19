@@ -250,7 +250,7 @@ func newAxiRunCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve eligible gates (fix findings, then accept) until a decision point or outcome; protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
+	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve eligible gates (fix auto-fix findings, then accept) until a decision point or outcome; an ask-user finding, a protected-path or Test unvalidated-work refusal, and a Test failure require an explicit response, and an open review question requires `axi answer`")
 	cmd.Flags().StringVar(&skipValue, "skip", "", "comma-separated pipeline steps to skip")
 	cmd.Flags().StringVar(&intent, "intent", "", "what the user set out to accomplish; '-' reads stdin to EOF (exclusive with --intent-file)")
 	cmd.Flags().StringVar(&intentFile, "intent-file", "", "read intent from this file, relative to the current directory (exclusive with --intent)")
@@ -1227,6 +1227,13 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				fmt.Fprintf(progress, "%s: an intent-conformance finding requires an explicit response (fix the change, or correct-intent to review it again against a corrected --intent); --yes leaves this gate awaiting a response\n", gate.Name)
 				return run, false, nil
 			}
+			// An ask-user finding needs a person's decision, so --yes has no
+			// standing consent to give: it never selects one for the fixer and
+			// never approves around one.
+			if pipeline.HasAskUserFindings(gate.FindingsJSON) {
+				fmt.Fprintf(progress, "%s: an ask-user finding needs a human decision; --yes leaves this gate awaiting an explicit response\n", gate.Name)
+				return run, false, nil
+			}
 			gateKey := gate.Name + "\x00" + gate.Status
 			if pendingGate == gateKey {
 				// Duplicate or delayed events can race persistence after a response.
@@ -1235,6 +1242,14 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				continue
 			}
 			action, findingIDs := gateResolution(gate, fixedSteps[gate.Name])
+			// Approving a Test gate over a failure needs an operator's reason,
+			// and the daemon refuses it from an automatic resolver.
+			if action == types.ActionApprove {
+				if failure := pipeline.TestApprovalFailure(types.StepName(gate.Name), gate.FindingsJSON); failure != "" {
+					fmt.Fprintf(progress, "%s: %s; --yes never approves over a Test failure, so this gate awaits fix or an approval with --reason\n", gate.Name, failure)
+					return run, false, nil
+				}
+			}
 			if action == types.ActionFix {
 				fixedSteps[gate.Name] = true
 			}
@@ -1705,10 +1720,10 @@ func newAxiRespondCmd() *cobra.Command {
 	cmd.Flags().StringVar(&ignore, "ignore", "", "comma-separated finding IDs to decline (with --action fix); every finding the gate shows must be in --findings or --ignore unless an earlier round of this step already decided it, and a finding that round chose to fix cannot be declined")
 	cmd.Flags().StringVar(&instructions, "instructions", "", "guidance applied to selected findings; '-' reads stdin (exclusive with --instructions-file)")
 	cmd.Flags().StringVar(&instructionsFile, "instructions-file", "", "read fix guidance from a file (exclusive with --instructions)")
-	cmd.Flags().StringVar(&reason, "reason", "", "reason preserved with a Test approval exception (--step test --action approve), and required with --action abort")
+	cmd.Flags().StringVar(&reason, "reason", "", "reason preserved with a Test approval exception (--step test --action approve; required to approve over a failing test command, a no-go verdict, or an unfixed error finding), and required with --action abort")
 	cmd.Flags().StringVar(&addFinding, "add-finding", "", "JSON finding object to add and fix; '-' reads stdin (exclusive with --add-finding-file)")
 	cmd.Flags().StringVar(&addFindingFile, "add-finding-file", "", "read JSON finding object from a file (exclusive with --add-finding)")
-	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve subsequent eligible gates until a decision point or outcome; protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
+	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve subsequent eligible gates until a decision point or outcome; an ask-user finding, a protected-path or Test unvalidated-work refusal, and a Test failure require an explicit response, and an open review question requires `axi answer`")
 	bindAxiWaitFlag(cmd, &wait)
 	return cmd
 }

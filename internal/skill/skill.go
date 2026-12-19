@@ -285,7 +285,7 @@ Run the pipeline and decide on its findings as they come up:
     - ` + "`--wait`" + ` bounds the hold (default 8m).
     - ` + "`--reason \"the operator's explanation\"`" + ` records an explicitly authorized Test exception with ` + "`--step test --action approve`" + `.
       This does not grant approval authority; escalate ask-user findings as before.
-      Without a reason, Test approval remains effective; an approval past a failing command, ` + "`no-go`" + `, or ` + "`inconclusive`" + ` verdict is reported as an exception with no operator reason supplied.
+      Approving Test over a failing configured command, a ` + "`no-go`" + ` verdict, or an unfixed ` + "`error`" + ` finding requires a non-empty reason; without one the daemon refuses the approval and the gate stays parked. Any other Test approval (for example past an ` + "`inconclusive`" + ` verdict) remains effective without a reason and is reported as an exception with no operator reason supplied.
     - ` + "`--action abort --reason \"<why>\"`" + ` records the user's decision that the parked gate fails. The reason is required.
       The round is recorded as declined, no fix round starts, nothing is approved, pushed or merged, and the run ends ` + "`failed`" + ` with the reason in the step and run errors. Saved commits, findings and evidence stay available, but the run's worktree is removed, so uncommitted edits in it are lost.
       Follow the output's ` + "`branch_sync.next_action`" + ` to get the branch back. It is the user's call, never yours: do not send it to get past a finding, and it is not ` + "`axi abort`" + `, which cancels the run instead.
@@ -461,16 +461,16 @@ it to the user before you respond:
   ` + "`respond`" + ` call: ` + "`--action fix`" + ` (pass their guidance through
   ` + "`--instructions`" + `), ` + "`--action approve`" + `, or ` + "`--action skip`" + `.
 
-The exception is ` + "`--yes`" + ` (below): it is the user's standing consent to
-drive eligible gates unattended, so under ` + "`--yes`" + ` you resolve ordinary
-` + "`ask-user`" + ` findings automatically instead of stopping to ask.
+This holds under ` + "`--yes`" + ` (below) too: ` + "`--yes`" + ` stands aside at any gate
+holding an ` + "`ask-user`" + ` finding, so relay it and ask exactly as above.
 
 If you have clear consent to drive the run automatically, pass ` + "`--yes`" + ` to ` + "`axi run`" + `
-or ` + "`axi respond`" + `. For eligible gates, it treats actionable findings - ` + "`auto-fix`" + ` and
-` + "`ask-user`" + ` alike - as consent to fix it, selects every current finding for one
-fix round, accepts the resulting fix review, and approves gates with only
-` + "`no-op`" + ` findings. Only use it when the user has asked you to drive the whole
-run without checking back.
+or ` + "`axi respond`" + `. For eligible gates, it treats ` + "`auto-fix`" + ` findings as consent to
+fix them, selects every current finding for one fix round, accepts the resulting
+fix review, and approves gates with only ` + "`no-op`" + ` findings. It never approves a
+Test gate over a failing command, a ` + "`no-go`" + ` verdict, or an unfixed ` + "`error`" + `
+finding; that gate waits for ` + "`--action fix`" + ` or an approval with ` + "`--reason`" + `.
+Only use it when the user has asked you to drive the whole run without checking back.
 
 A ` + "`protected-path-refusal`" + ` gate still requires an explicit operator response
 under ` + "`--yes`" + `. Relay its path and rule; do not automatically fix, approve,

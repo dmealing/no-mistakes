@@ -972,6 +972,35 @@ Maximum wall time one parked approval-gate reconcile attempt may spend before th
 
 Accepts any positive Go `time.ParseDuration` string. Global-only: there is no matching field in a repository's `.no-mistakes.yaml`. Raise this if a legitimate credential helper or network path routinely needs longer than the default for auth probes during reconcile. Timeout and interruption are reported distinctly from authentication failure; that distinction does not require raising this value.
 
+### gate_policy
+
+How the daemon treats a gate its `auto_fix` budget cannot settle.
+
+|         |                         |
+| ------- | ----------------------- |
+| Type    | `park` or `safe_auto`   |
+| Default | `park`                  |
+
+`park` (the default) keeps today's behavior: a gate the automatic loop cannot settle parks for the driving worker.
+
+`safe_auto` makes the daemon settle the mechanical cases itself:
+
+- **One objective fix round.** At a Review or Test gate with `action: auto-fix` findings and `auto_fix` at `0` for that step, the daemon runs one automatic fix round anyway. Only the `auto-fix` findings go to the fixer; `ask-user` findings are deferred and stay on the gate. A configured `auto_fix` budget above `0` is used as is.
+- **Mechanical completion.** A Review, Test, Document, or Lint gate whose findings are all mechanical completes with them recorded as unresolved notes (a `gate-policy-notes` info finding names how many). Mechanical means: the step's command exited zero, no `error` finding, no `ask-user` finding, complete Review coverage, and none of the conditions below.
+
+Every condition that needs a person parks under every policy: an `ask-user` finding, an open [review question](/no-mistakes/concepts/review-conversation/) or an unreadable question history, an intent-conformance finding, a [protected-path refusal](/no-mistakes/reference/repo-config/#protected_paths), a Test unvalidated-work refusal, an exhausted [`review.max_fix_rounds`](#reviewmax_fix_rounds) budget, a Test failure (a failing configured command, a `no-go` verdict, or an unfixed `error`), and an `inconclusive` or `no-surface` Test verdict. `safe_auto` never approves, answers, or cancels any of them. Global-only: a repository's `.no-mistakes.yaml` cannot select it.
+
+### park_stale_warning
+
+How long a gate may stay parked without a response before the daemon raises a stale-park alert.
+
+|         |                        |
+| ------- | ---------------------- |
+| Type    | `string` (Go duration) |
+| Default | unset (off)            |
+
+Once a gate has waited this long, the daemon logs one `gate_park_stale:` line to the step log and `no-mistakes axi status` adds a `park_stale:` field naming the gate and how long it has waited, so a supervisor polling status can alert on an unattended park. It is an alert only: it never cancels, approves, or answers the gate, and `liveness` stays `ok`. There is no automatic park timeout. Set it to `off`, `0`, or any non-positive duration to disable it. Global-only.
+
 ### log_level
 
 Daemon log verbosity.
@@ -1317,6 +1346,8 @@ review:
 ```
 
 A trusted repository value always wins, including an explicit `0` (unlimited); a pushed branch's value is never read. The limit behaves exactly as the repository key describes. A negative or fractional value is rejected. A [`repository_overrides`](#repository_overrides) entry cannot set it.
+
+When this budget and [`review.round_cap`](#reviewround_cap) bind on the same rereview, the round cap's notes rule decides: leftovers that qualify as notes complete the step, and anything else parks with the `review-fix-rounds-exhausted` notice.
 
 ### review.coverage_first_round_only
 
@@ -1707,6 +1738,14 @@ For multi-file diffs, no-mistakes still requires at least two overlapping files 
 Partial matches older than 24 hours are rejected unless their raw score is at least `0.8`.
 If exactly one accepted candidate has a raw score of at least `0.85`, that decisive candidate wins before recency ranking.
 Otherwise, accepted candidates are ranked by confidence, which combines the raw score with a small recency boost, with ties going to the most recent matching session, and ambiguous accepted candidates may be disambiguated by the configured pipeline agent.
+
+### test.inconclusive_policy
+
+The machine default for the repository key [`test.inconclusive_policy`](/no-mistakes/reference/repo-config/#testinconclusive_policy): `park` (default) or `warn`. A trusted repository value wins.
+
+### test.retry_on_failure
+
+The machine default for the repository key [`test.retry_on_failure`](/no-mistakes/reference/repo-config/#testretry_on_failure): `0` (default) or `1`. A trusted repository value wins.
 
 ### test.evidence
 

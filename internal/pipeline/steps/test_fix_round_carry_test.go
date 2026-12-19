@@ -197,7 +197,9 @@ func TestTestStep_AutoFixCarryPolicy(t *testing.T) {
 			if got := descriptionCount(t, outcome.Findings, tc.finding.Description); got != want {
 				t.Fatalf("deferred finding appears %d times, want %d; findings = %s", got, want, outcome.Findings)
 			}
-			wantApproval := tc.retained && (tc.finding.Severity == types.FindingSeverityError || tc.finding.Severity == types.FindingSeverityWarning)
+			// A retained finding parks only when it blocks: an error, or a
+			// warning that is not a no-op note.
+			wantApproval := tc.retained && types.FindingBlocks(tc.finding)
 			if outcome.NeedsApproval != wantApproval {
 				t.Fatalf("NeedsApproval = %t, want %t; findings = %s", outcome.NeedsApproval, wantApproval, outcome.Findings)
 			}
