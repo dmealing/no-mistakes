@@ -67,12 +67,27 @@ func TestMerge_ResolvesTestInstructions(t *testing.T) {
 	}
 }
 
-// The runbook describes ONE repository's product, so a global value has no
-// repository to describe and must never leak into a run.
-func TestMerge_GlobalTestInstructionsAreNotUsed(t *testing.T) {
+// The repository runbook describes ONE repository's product, so a global value
+// must never become the repository's runbook. The global test.instructions is
+// machine-wide operator guidance instead: it resolves into its own
+// Test.GlobalInstructions source, which the Test step renders ahead of the
+// repository text.
+func TestMerge_GlobalTestInstructionsStayASeparateMachineWideSource(t *testing.T) {
 	global := &GlobalConfig{Test: TestRaw{Instructions: "global runbook"}}
-	got := Merge(global, &RepoConfig{})
-	if got.Test.Instructions != "" {
-		t.Fatalf("global test runbook leaked into the resolved config: %q", got.Test.Instructions)
+	got := Merge(global, &RepoConfig{Test: TestRaw{Instructions: "  repository runbook  "}})
+	if got.Test.Instructions != "repository runbook" {
+		t.Fatalf("Test.Instructions = %q, want the trusted repository runbook", got.Test.Instructions)
+	}
+	if got.Test.GlobalInstructions != "global runbook" {
+		t.Fatalf("Test.GlobalInstructions = %q, want the global operator text", got.Test.GlobalInstructions)
+	}
+}
+
+// The machine-wide source comes from the global config only: a repository
+// config, trusted or pushed, cannot set or remove it.
+func TestMerge_GlobalTestInstructionsComeFromTheGlobalConfigOnly(t *testing.T) {
+	got := Merge(&GlobalConfig{}, &RepoConfig{Test: TestRaw{Instructions: "pushed runbook"}})
+	if got.Test.GlobalInstructions != "" {
+		t.Fatalf("Test.GlobalInstructions = %q, want empty without a global test.instructions", got.Test.GlobalInstructions)
 	}
 }

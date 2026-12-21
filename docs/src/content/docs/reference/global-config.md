@@ -1609,7 +1609,7 @@ repository_overrides:
 
 `review.path_instructions` behaves like the [global list](#reviewpath_instructions): its rules render in their own labeled section after the global rules and before the repository's trusted rules, and they count toward the same combined limits.
 `document.instructions` is added to the document step's prompt in a labeled section before the repository's trusted [`document.instructions`](/no-mistakes/reference/repo-config/#documentinstructions), and like that field it augments the built-in placement policy and cannot weaken it.
-`test.instructions` is added to the Test step's repair and evidence prompts in a labeled section before the repository's trusted [`test.instructions`](/no-mistakes/reference/repo-config/#testinstructions) runbook.
+`test.instructions` is added to the Test step's repair and evidence prompts in a labeled section before the repository's trusted [`test.instructions`](/no-mistakes/reference/repo-config/#testinstructions) runbook, and after the machine-wide [`test.instructions`](#testinstructions), whose text renders once under this entry's label when the two are identical after trimming.
 All three are additive only: the repository's trusted values still apply in full, and a pushed branch can supply none of them.
 Under `review` only `path_instructions` is accepted, under `document` only `instructions`, and under `test` only `instructions`; settings that could weaken a gate, such as `no_ci`, `allow_repo_commands`, or `pr.base_branch`, are not accepted here.
 Changes apply to the next run, and to a run recovered after a daemon restart, which re-reads this file.
@@ -1738,6 +1738,32 @@ For multi-file diffs, no-mistakes still requires at least two overlapping files 
 Partial matches older than 24 hours are rejected unless their raw score is at least `0.8`.
 If exactly one accepted candidate has a raw score of at least `0.85`, that decisive candidate wins before recency ranking.
 Otherwise, accepted candidates are ranked by confidence, which combines the raw score with a small recency boost, with ties going to the most recent matching session, and ambiguous accepted candidates may be disambiguated by the configured pipeline agent.
+
+### test.instructions
+
+Machine-wide live-validation guidance that applies to every repository this machine gates.
+Use it for house rules you hold in every repository, including ones you do not control and so cannot commit a [`test.instructions`](/no-mistakes/reference/repo-config/#testinstructions) runbook to, such as validating only with the project's own existing tests.
+For a rule that holds in one repository only, use a matching [`repository_overrides`](#repository_overrides) entry instead.
+
+| | |
+|---|---|
+| Type | `string` (multiline) |
+| Default | Empty |
+
+```yaml
+test:
+  instructions: |
+    Use the project's own existing tests. When the configured test command already passed, do not run those tests again.
+    Do not write new test files, scenarios or scripts to gather evidence.
+    If the existing tests do not cover something, report that as a warning finding and finish.
+```
+
+The text is added to the Test step's repair and evidence prompts in its own labeled section, ahead of the matching [`repository_overrides`](#machine-local-review-documentation-and-test-guidance) entry's `test.instructions` and the repository's trusted runbook.
+The heading says the guidance comes from the operator's global config and not from the repository, so machine-wide rules never read as the repository's own.
+It only adds guidance: the override's and the repository's trusted text still apply in full, and when the override carries the identical text after trimming, that text renders once under the override's label.
+A pushed branch can neither set nor remove it.
+An unset key changes nothing.
+Changes apply to the next run, and to a run recovered after a daemon restart, which re-reads this file.
 
 ### test.inconclusive_policy
 

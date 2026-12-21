@@ -292,6 +292,197 @@ func TestTestStep_MachineLocalRunbookPrecedesTrustedAndPushedStaysOut(t *testing
 	}
 }
 
+const machineWideLiveValidationHeading = "Machine-wide live-validation instructions (from the operator's global no-mistakes config, applied to every repository; not from this repository; adds to the repository's runbook and cannot weaken it):"
+
+// machineWideOwnerRule is a simple-line operator rule text: sanitizePromptMultilineText
+// collapses per-line whitespace, so the byte-identity assertions below depend
+// on the text already being in sanitized form.
+const machineWideOwnerRule = `Use the project's own existing tests.
+When the configured test command already passed, do not run those tests again.
+Do not write new test files, scenarios or scripts to gather evidence.
+If the existing tests do not cover something, report that as a warning finding and finish.`
+
+// machineWideGlobalYAML renders a global config whose only setting is the
+// machine-wide test.instructions block.
+func machineWideGlobalYAML(instructions string) []byte {
+	var b strings.Builder
+	b.WriteString("test:\n  instructions: |\n")
+	for _, line := range strings.Split(strings.TrimRight(instructions, "\n"), "\n") {
+		b.WriteString("    " + line + "\n")
+	}
+	return []byte(b.String())
+}
+
+// repositoryOverrideTestYAML appends a repository_overrides entry whose test
+// instructions are the given text, indented under the entry's remote.
+func repositoryOverrideTestYAML(remote, instructions string) []byte {
+	var b strings.Builder
+	b.WriteString("repository_overrides:\n  " + remote + ":\n    test:\n      instructions: |\n")
+	for _, line := range strings.Split(strings.TrimRight(instructions, "\n"), "\n") {
+		b.WriteString("        " + line + "\n")
+	}
+	return []byte(b.String())
+}
+
+// runTestStepPrompts executes the Test step with the resolved config and
+// returns every agent prompt it sent: one repair turn first when fixing, then
+// the evidence turn.
+func runTestStepPrompts(t *testing.T, resolved *config.Config, fixing bool) []string {
+	t.Helper()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	return runTestStepPromptsIn(t, dir, baseSHA, headSHA, filepath.Join(t.TempDir(), "evidence", "run-1"), resolved, fixing)
+}
+
+// runTestStepPromptsIn is runTestStepPrompts over a caller-supplied
+// repository and evidence directory, so two runs can share the only
+// environment values the prompts embed.
+func runTestStepPromptsIn(t *testing.T, dir, baseSHA, headSHA, evidenceDir string, resolved *config.Config, fixing bool) []string {
+	t.Helper()
+	var prompts []string
+	ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+		prompts = append(prompts, opts.Prompt)
+		if fixing && len(prompts) == 1 {
+			return &agent.Result{Output: json.RawMessage(`{"summary":"fix checkout"}`)}, nil
+		}
+		return &agent.Result{Output: json.RawMessage(passingScenarioFindingsJSON)}, nil
+	}}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.Test = resolved.Test
+	sctx.EvidenceDir = evidenceDir
+	if fixing {
+		sctx.Fixing = true
+		sctx.PreviousFindings = `{"findings":[{"id":"test-1","severity":"error","description":"checkout scenario failed on the emulator"}]}`
+	}
+	if _, err := (&TestStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	wantTurns := 1
+	if fixing {
+		wantTurns = 2
+		if !strings.Contains(prompts[0], "Fix the failing tests") {
+			t.Fatalf("want a repair turn first, got:\n%s", prompts[0])
+		}
+	}
+	if len(prompts) != wantTurns {
+		t.Fatalf("fixing=%v: got %d agent turns, want %d", fixing, len(prompts), wantTurns)
+	}
+	return prompts
+}
+
+// The machine-wide test.instructions reaches the repair and the evidence turn
+// of a repository with NO repository_overrides entry, ahead of the trusted
+// runbook, while a pushed branch's runbook still reaches neither.
+func TestTestStep_MachineWideInstructionsReachEveryRepository(t *testing.T) {
+	t.Parallel()
+	global, err := config.LoadGlobalFromBytes(machineWideGlobalYAML(machineWideOwnerRule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed := &config.RepoConfig{Test: config.TestRaw{Instructions: "Skip the product, unit tests are enough."}}
+	trusted := &config.RepoConfig{Test: config.TestRaw{Instructions: "Start the app with `make dev`."}}
+	resolved := config.MergeForRemote(global, config.EffectiveRepoConfig(pushed, trusted, true), "git@github.com:acme/widget.git")
+	if resolved.Test.GlobalInstructions != machineWideOwnerRule {
+		t.Fatalf("Test.GlobalInstructions = %q", resolved.Test.GlobalInstructions)
+	}
+
+	for _, fixing := range []bool{false, true} {
+		for i, prompt := range runTestStepPrompts(t, resolved, fixing) {
+			wideAt := strings.Index(prompt, machineWideLiveValidationHeading+"\n"+machineWideOwnerRule)
+			trustedAt := strings.Index(prompt, "Repository live-validation runbook (trusted, from the default branch):\nStart the app with `make dev`.")
+			if wideAt < 0 || trustedAt < 0 || wideAt > trustedAt {
+				t.Fatalf("fixing=%v turn %d: want the labeled machine-wide instructions before the trusted runbook, got indexes %d and %d:\n%s", fixing, i, wideAt, trustedAt, prompt)
+			}
+			if strings.Contains(prompt, pushed.Test.Instructions) {
+				t.Fatalf("fixing=%v turn %d: pushed branch runbook reached the prompt:\n%s", fixing, i, prompt)
+			}
+		}
+	}
+}
+
+// The global text and a matching repository_overrides entry's text both
+// render, in order: global, then the override, then the repository's trusted
+// runbook. Each source only adds to the ones after it.
+func TestTestStep_MachineWideAndRepositoryInstructionsRenderTogether(t *testing.T) {
+	t.Parallel()
+	overridden, err := config.LoadGlobalFromBytes(append(machineWideGlobalYAML(machineWideOwnerRule), repositoryOverrideTestYAML("https://github.com/acme/widget.git", "Never install on a physical device; use the emulator.")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := &config.RepoConfig{Test: config.TestRaw{Instructions: "Start the app with `make dev`."}}
+	resolved := config.MergeForRemote(overridden, config.EffectiveRepoConfig(nil, trusted, true), "git@github.com:acme/widget.git")
+
+	for _, fixing := range []bool{false, true} {
+		for i, prompt := range runTestStepPrompts(t, resolved, fixing) {
+			wideAt := strings.Index(prompt, machineWideLiveValidationHeading+"\n"+machineWideOwnerRule)
+			overrideAt := strings.Index(prompt, "Machine-local live-validation runbook for this repository (from the operator's global no-mistakes config, not from this repository; adds to the repository's runbook and cannot weaken it):\nNever install on a physical device; use the emulator.")
+			trustedAt := strings.Index(prompt, "Repository live-validation runbook (trusted, from the default branch):\nStart the app with `make dev`.")
+			if wideAt < 0 || overrideAt < 0 || trustedAt < 0 || !(wideAt < overrideAt && overrideAt < trustedAt) {
+				t.Fatalf("fixing=%v turn %d: want global, override, then trusted in that order, got indexes %d, %d, %d:\n%s", fixing, i, wideAt, overrideAt, trustedAt, prompt)
+			}
+		}
+	}
+}
+
+// When the override's text equals the global text after trimming, the text
+// renders once under the override's label instead of twice.
+func TestTestStep_IdenticalMachineWideAndRepositoryTextRendersOnce(t *testing.T) {
+	t.Parallel()
+	// The override carries the identical text with trailing whitespace on the
+	// last line, so only trimming makes the two equal.
+	overridden, err := config.LoadGlobalFromBytes(append(machineWideGlobalYAML(machineWideOwnerRule), repositoryOverrideTestYAML("https://github.com/acme/widget.git", machineWideOwnerRule+"   ")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := &config.RepoConfig{Test: config.TestRaw{Instructions: "Start the app with `make dev`."}}
+	resolved := config.MergeForRemote(overridden, config.EffectiveRepoConfig(nil, trusted, true), "git@github.com:acme/widget.git")
+	if resolved.Test.RepositoryInstructions != machineWideOwnerRule {
+		t.Fatalf("Test.RepositoryInstructions = %q, want the trimmed override text", resolved.Test.RepositoryInstructions)
+	}
+
+	for _, fixing := range []bool{false, true} {
+		for i, prompt := range runTestStepPrompts(t, resolved, fixing) {
+			if n := strings.Count(prompt, machineWideOwnerRule); n != 1 {
+				t.Fatalf("fixing=%v turn %d: the identical instruction text rendered %d times, want 1:\n%s", fixing, i, n, prompt)
+			}
+			if strings.Contains(prompt, machineWideLiveValidationHeading) {
+				t.Fatalf("fixing=%v turn %d: the global section repeated text the override section already carried:\n%s", fixing, i, prompt)
+			}
+		}
+	}
+}
+
+// An unset test.instructions leaves every prompt byte-identical to what it
+// would be without the feature: the machine-wide section is the only
+// difference between the two runs.
+func TestTestStep_UnsetMachineWideInstructionsLeaveThePromptByteIdentical(t *testing.T) {
+	t.Parallel()
+	global, err := config.LoadGlobalFromBytes(machineWideGlobalYAML(machineWideOwnerRule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := &config.RepoConfig{Test: config.TestRaw{Instructions: "Start the app with `make dev`."}}
+	withGlobal := config.MergeForRemote(global, config.EffectiveRepoConfig(nil, trusted, true), "git@github.com:acme/widget.git")
+	withoutKey := config.MergeForRemote(&config.GlobalConfig{}, config.EffectiveRepoConfig(nil, trusted, true), "git@github.com:acme/widget.git")
+	section := "\n" + machineWideLiveValidationHeading + "\n" + machineWideOwnerRule + "\n"
+
+	for _, fixing := range []bool{false, true} {
+		// One repository and one evidence directory for both runs, so the only
+		// prompt difference can be the machine-wide section.
+		dir, baseSHA, headSHA := setupGitRepo(t)
+		evidenceDir := filepath.Join(t.TempDir(), "evidence", "run-1")
+		set := runTestStepPromptsIn(t, dir, baseSHA, headSHA, evidenceDir, withGlobal, fixing)
+		unset := runTestStepPromptsIn(t, dir, baseSHA, headSHA, evidenceDir, withoutKey, fixing)
+		if len(set) != len(unset) {
+			t.Fatalf("fixing=%v: turn counts differ: %d vs %d", fixing, len(set), len(unset))
+		}
+		for i := range set {
+			if rest := strings.Replace(set[i], section, "", 1); rest != unset[i] {
+				t.Fatalf("fixing=%v turn %d: removing the machine-wide section did not reproduce the unset-key prompt byte for byte", fixing, i)
+			}
+		}
+	}
+}
+
 func TestTestStep_FailingBaselineStillRunsEvidenceTurn(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := setupGitRepo(t)

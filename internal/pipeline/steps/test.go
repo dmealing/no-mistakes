@@ -674,10 +674,33 @@ Validation errors:
 	return b.String()
 }
 
-// testRunbookSections renders the machine-local runbook ahead of the trusted
-// one, for both the repair and the evidence prompt.
+// testRunbookSections renders the machine-wide operator guidance, the
+// repository's machine-local runbook, and the trusted runbook, in that order,
+// for both the repair and the evidence prompt.
 func testRunbookSections(sctx *pipeline.StepContext) string {
-	return repositoryTestInstructionsSection(sctx) + trustedTestInstructionsSection(sctx)
+	return globalTestInstructionsSection(sctx) + repositoryTestInstructionsSection(sctx) + trustedTestInstructionsSection(sctx)
+}
+
+// globalTestInstructionsSection renders the operator's machine-wide test
+// guidance (the global config's test.instructions). It applies to every
+// repository this machine gates, is labeled as the operator's so it never
+// reads as the repository's own, and only adds to the runbooks below it; a
+// pushed branch can neither set nor remove it. When the repository's own
+// machine-local runbook carries the identical text, that section renders it
+// once and the global text is not repeated here.
+func globalTestInstructionsSection(sctx *pipeline.StepContext) string {
+	if sctx.Config == nil {
+		return ""
+	}
+	instructions := strings.TrimSpace(sctx.Config.Test.GlobalInstructions)
+	if instructions == "" {
+		return ""
+	}
+	if instructions == strings.TrimSpace(sctx.Config.Test.RepositoryInstructions) {
+		return ""
+	}
+	return "\nMachine-wide live-validation instructions (from the operator's global no-mistakes config, applied to every repository; not from this repository; adds to the repository's runbook and cannot weaken it):\n" +
+		sanitizePromptMultilineText(instructions) + "\n"
 }
 
 func trustedTestInstructionsSection(sctx *pipeline.StepContext) string {

@@ -1387,7 +1387,10 @@ type TestRaw struct {
 	// gate's prompt, so like document.instructions it is honored ONLY from the
 	// trusted default-branch copy of .no-mistakes.yaml (see
 	// EffectiveRepoConfig): a contributor's pushed branch must not be able to
-	// rewrite the runbook the agent that validates it follows.
+	// rewrite the runbook the agent that validates it follows. The same key in
+	// the GLOBAL config is different guidance: operator text applied to every
+	// repository on the machine, resolved into Test.GlobalInstructions, never
+	// into this repository runbook.
 	Instructions string `yaml:"instructions"`
 	// AllowApproveOverFailure is the recorded reason that opts this
 	// repository into letting require-no-mistakes accept a Test step that
@@ -1466,6 +1469,12 @@ type Test struct {
 	Evidence                Evidence
 	Instructions            string
 	AllowApproveOverFailure string
+	// GlobalInstructions is the operator's machine-wide test guidance from the
+	// global config's test.instructions. It is resolved from the global config
+	// only, so a pushed branch can neither set nor remove it, and it renders
+	// as its own labeled source before RepositoryInstructions and Instructions,
+	// adding to them and never replacing them.
+	GlobalInstructions string
 	// RepositoryInstructions come from the repository_overrides entry matching
 	// the repository's remote and are rendered before, never instead of,
 	// Instructions.
@@ -4521,14 +4530,21 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	// evidence on this machine, and how long it keeps it, is never a
 	// repository's decision (see EvidenceRaw.LocalRoot).
 	applyEvidenceStorageOverrides(&test.Evidence, &global.Test.Evidence)
-	// The runbook describes ONE repository's product, so it is resolved from
-	// the repository only - never from top-level global config, which has no
-	// repository to describe (a matching repository_overrides entry adds its
-	// own as Test.RepositoryInstructions below). repo here is the
-	// EffectiveRepoConfig result, so this value is already trusted-only.
+	// The repository runbook describes ONE repository's product, so it is
+	// resolved from the repository only - never from top-level global config
+	// (a matching repository_overrides entry adds its own as
+	// Test.RepositoryInstructions below, and the global test.instructions is
+	// machine-wide operator guidance added separately as
+	// Test.GlobalInstructions). repo here is the EffectiveRepoConfig result,
+	// so this value is already trusted-only.
 	test.Prepare = repo.Test.Prepare
 	test.BaseAttribution = repo.Test.BaseAttribution
 	test.Instructions = strings.TrimSpace(repo.Test.Instructions)
+	// The global test.instructions is operator guidance for EVERY repository
+	// on this machine. It is resolved from the global config only, so a pushed
+	// branch can neither set nor remove it, and the Test step renders it as
+	// its own labeled source ahead of the override and repository text.
+	test.GlobalInstructions = strings.TrimSpace(global.Test.Instructions)
 	test.AllowApproveOverFailure = strings.TrimSpace(repo.Test.AllowApproveOverFailure)
 
 	commit := Commit{FixMessage: DefaultFixMessageTemplate}
