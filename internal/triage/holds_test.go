@@ -246,10 +246,11 @@ func TestCheck_SmallChangeWithSiblingPointsAtTheHoldList(t *testing.T) {
 	f.lane(t, "lane-a", map[string]string{"other.go": "package x\n"})
 
 	res := f.check(t, map[string]string{"small.go": lines(10, "// s")})
-	if got := stopRules(res); got != string(RuleSmallWithSibling) {
-		t.Fatalf("stops = %q", got)
+	wantStops := string(RuleThirdBranch) + "," + string(RuleSmallWithSibling)
+	if got := stopRules(res); got != wantStops {
+		t.Fatalf("stops = %q, want %s", got, wantStops)
 	}
-	if !strings.HasSuffix(res.Stops[0].Detail, "hold it with `axi triage --hold`, or ride with the sibling") {
-		t.Fatalf("detail = %q", res.Stops[0].Detail)
+	if !strings.HasSuffix(res.Stops[1].Detail, "hold it with `axi triage --hold`, or ride with the sibling") {
+		t.Fatalf("detail = %q", res.Stops[1].Detail)
 	}
 }

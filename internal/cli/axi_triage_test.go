@@ -117,7 +117,7 @@ func TestAxiRunOverrideStartsTheRunAndRecordsTheReason(t *testing.T) {
 	if err != nil {
 		t.Fatalf("override not recorded: %v", err)
 	}
-	if !strings.Contains(string(data), `"reason":"`+reason+`"`) || !strings.Contains(string(data), `"rules":["small-change-with-sibling"]`) || !strings.Contains(string(data), `"branch":"feature/omit"`) {
+	if !strings.Contains(string(data), `"reason":"`+reason+`"`) || !strings.Contains(string(data), `"rules":["third-branch","small-change-with-sibling"]`) || !strings.Contains(string(data), `"branch":"feature/omit"`) {
 		t.Fatalf("override record = %s", data)
 	}
 }
@@ -157,8 +157,8 @@ func TestAxiRunHoldBlocksANewRunEvenWithAnOverride(t *testing.T) {
 	}
 }
 
-func TestAxiRunGoesWithOneSiblingAndALargeChange(t *testing.T) {
-	launched, _ := triageRunFixture(t, "lane-a")
+func TestAxiRunStopsWithOneSiblingEvenForALargeChange(t *testing.T) {
+	launched, p := triageRunFixture(t, "lane-a")
 	var b strings.Builder
 	for i := 0; i < 400; i++ {
 		b.WriteString("// line\n")
@@ -170,12 +170,31 @@ func TestAxiRunGoesWithOneSiblingAndALargeChange(t *testing.T) {
 	cliGit(t, wd, "add", "big.go")
 	cliGit(t, wd, "commit", "-m", "big")
 
-	out, _ := runAxiRunForTriageTest(t, nil)
+	out, err := runAxiRunForTriageTest(t, nil)
+	if code, ok := err.(*exitError); !ok || code.code != triageStopExitCode {
+		t.Fatalf("err = %v, want exit %d\n%s", err, triageStopExitCode, out)
+	}
+	if !strings.Contains(out, "verdict: stop") || !strings.Contains(out, string(triage.RuleThirdBranch)) || !strings.Contains(out, "1 other branch of this project is in validation (lane-a)") {
+		t.Fatalf("output does not report the one-per-repo stop:\n%s", out)
+	}
+	if strings.Contains(out, string(triage.RuleSmallWithSibling)) {
+		t.Fatalf("a 400-line change must not trigger %s:\n%s", triage.RuleSmallWithSibling, out)
+	}
+	if len(*launched) != 0 {
+		t.Fatalf("a stopped check still launched: %v", *launched)
+	}
+
+	reason := "urgent parallel fix"
+	out, _ = runAxiRunForTriageTest(t, &reason)
 	if len(*launched) == 0 {
-		t.Fatalf("a large change with one sibling must start:\n%s", out)
+		t.Fatalf("an overridden one-per-repo stop did not launch the run:\n%s", out)
 	}
 	if !strings.Contains(out, "1 other branch of this project: lane-a") {
 		t.Fatalf("output does not print the bundling facts:\n%s", out)
+	}
+	data, err := os.ReadFile(filepath.Join(p.Root(), triage.OverrideLogName))
+	if err != nil || !strings.Contains(string(data), `"rules":["third-branch"]`) || !strings.Contains(string(data), `"reason":"`+reason+`"`) {
+		t.Fatalf("override record = %s, %v", data, err)
 	}
 }
 

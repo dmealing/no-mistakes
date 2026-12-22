@@ -121,7 +121,7 @@ If it shows an active run on another branch, leave that run alone and start vali
 A NEW run first passes a pre-run check (` + "`no-mistakes axi triage`" + ` shows it, with the
 ` + "`--skip`" + ` that fits the change). ` + "`axi run`" + ` exits 3 with ` + "`verdict: stop`" + ` when new runs are
 on hold, the branch conflicts with another branch of the project in validation,
-two other branches of the project are in validation, a small change has a
+another branch of the project is already in validation, a small change has a
 sibling branch in validation, a pool of 3+ separate fix commits is over 1,000
 production lines (generated code, fixtures, spec or registry JSON, lockfiles,
 tests and docs never count, and one coherent change is never stopped or split for its size),

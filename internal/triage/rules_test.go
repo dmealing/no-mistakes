@@ -133,8 +133,9 @@ func TestCheck_StopsOnAConflictWithABranchInValidation(t *testing.T) {
 	if res.ConflictsErr != nil || len(res.Unchecked) > 0 {
 		t.Fatalf("conflict check did not run: err=%v unchecked=%v", res.ConflictsErr, res.Unchecked)
 	}
-	if got := stopRules(res); got != string(RuleInValidationConflict) {
-		t.Fatalf("stops = %q, want only %s", got, RuleInValidationConflict)
+	wantStops := string(RuleInValidationConflict) + "," + string(RuleThirdBranch)
+	if got := stopRules(res); got != wantStops {
+		t.Fatalf("stops = %q, want %s", got, wantStops)
 	}
 	if !strings.Contains(res.Stops[0].Detail, "lane-a") || !strings.Contains(res.Stops[0].Detail, "shared.go") {
 		t.Fatalf("stop detail does not name the branch and file: %s", res.Stops[0].Detail)
@@ -145,6 +146,42 @@ func TestCheck_StopsOnAConflictWithABranchInValidation(t *testing.T) {
 	// The test merge wrote nothing: the lane's commit is still absent here.
 	if err := exec.Command("git", "-C", f.work, "cat-file", "-e", res.Lanes[0].HeadSHA).Run(); err == nil {
 		t.Fatal("the conflict check copied the lane's commit into the checkout")
+	}
+}
+
+func TestCheck_StopsWhenAnotherBranchIsInValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parked bool
+	}{
+		{name: "running", parked: false},
+		{name: "parked", parked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRulesFixture(t)
+			run := f.lane(t, "lane-a", map[string]string{"a.go": "package x\n"})
+			if tc.parked {
+				step, err := f.d.InsertStepResult(run.ID, "review")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.d.ParkStepForApproval(run.ID, step.ID, "awaiting_approval", 0, 1, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			res := f.check(t, map[string]string{"big.go": lines(400, "// big")})
+			if got := stopRules(res); got != string(RuleThirdBranch) {
+				t.Fatalf("stops = %q, want only %s", got, RuleThirdBranch)
+			}
+			if len(res.Lanes) != 1 || res.Lanes[0].Parked != tc.parked || res.Lanes[0].Branch != "lane-a" {
+				t.Fatalf("lanes = %+v", res.Lanes)
+			}
+			wantDetail := "1 other branch of this project is in validation (lane-a): this would be branch 2"
+			if !strings.Contains(res.Stops[0].Detail, wantDetail) {
+				t.Fatalf("stop detail = %q, want %q", res.Stops[0].Detail, wantDetail)
+			}
+		})
 	}
 }
 
@@ -160,6 +197,10 @@ func TestCheck_StopsTheThirdBranchOfAProject(t *testing.T) {
 	if len(res.Lanes) != 2 {
 		t.Fatalf("lanes = %+v", res.Lanes)
 	}
+	wantDetail := fmt.Sprintf("2 other branches of this project are in validation (%s): this would be branch 3", laneNames(res.Lanes))
+	if !strings.Contains(res.Stops[0].Detail, wantDetail) {
+		t.Fatalf("stop detail = %q, want %q", res.Stops[0].Detail, wantDetail)
+	}
 }
 
 func TestCheck_StopsASmallChangeWithASiblingInValidation(t *testing.T) {
@@ -171,22 +212,14 @@ func TestCheck_StopsASmallChangeWithASiblingInValidation(t *testing.T) {
 	if res.Change == nil || res.Change.ProductionLines != 20 {
 		t.Fatalf("change = %+v", res.Change)
 	}
-	if got := stopRules(res); got != string(RuleSmallWithSibling) {
-		t.Fatalf("stops = %q, want only %s", got, RuleSmallWithSibling)
+	wantStops := string(RuleThirdBranch) + "," + string(RuleSmallWithSibling)
+	if got := stopRules(res); got != wantStops {
+		t.Fatalf("stops = %q, want %s", got, wantStops)
 	}
 }
 
 func TestCheck_GoesWhenNoRuleHolds(t *testing.T) {
 	f := newRulesFixture(t)
-	// A parked lane is in validation too; one sibling is allowed.
-	run := f.lane(t, "lane-a", map[string]string{"a.go": "package x\n"})
-	step, err := f.d.InsertStepResult(run.ID, "review")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.d.ParkStepForApproval(run.ID, step.ID, "awaiting_approval", 0, 1, nil); err != nil {
-		t.Fatal(err)
-	}
 	// A run of another project and a finished run of this one do not count.
 	other, err := f.d.InsertRepoWithID("repo-elsewhere", t.TempDir(), "https://github.com/owner/another.git", "main")
 	if err != nil {
@@ -207,8 +240,8 @@ func TestCheck_GoesWhenNoRuleHolds(t *testing.T) {
 	if len(res.Stops) != 0 {
 		t.Fatalf("stops = %q, want none", stopRules(res))
 	}
-	if len(res.Lanes) != 1 || !res.Lanes[0].Parked || res.Lanes[0].Branch != "lane-a" {
-		t.Fatalf("lanes = %+v", res.Lanes)
+	if len(res.Lanes) != 0 {
+		t.Fatalf("lanes = %+v, want none", res.Lanes)
 	}
 }
 
@@ -269,8 +302,11 @@ func TestCheck_ALaneCommitThatIsNowhereIsUncheckedNotAConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := f.check(t, map[string]string{"big.go": lines(400, "// big")})
-	if len(res.Stops) != 0 {
-		t.Fatalf("stops = %q, want none", stopRules(res))
+	if got := stopRules(res); got != string(RuleThirdBranch) {
+		t.Fatalf("stops = %q, want only %s (never a conflict)", got, RuleThirdBranch)
+	}
+	if len(res.Conflicts) != 0 {
+		t.Fatalf("conflicts = %+v, want none", res.Conflicts)
 	}
 	if len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], "ghost") {
 		t.Fatalf("unchecked = %v", res.Unchecked)

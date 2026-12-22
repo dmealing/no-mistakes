@@ -23,8 +23,10 @@ const (
 	// RuleInValidationConflict: the branch conflicts with a branch of the
 	// same project that is in validation, so one of the two runs is wasted.
 	RuleInValidationConflict Rule = "in-validation-conflict"
-	// RuleThirdBranch: two other branches of the project are already in
-	// validation; this one would be the third.
+	// RuleThirdBranch: another branch of the project is already in
+	// validation (strictly one branch per project is allowed; the rule name
+	// stays "third-branch" for compatibility with existing callers and
+	// triage-overrides.ndjson history).
 	RuleThirdBranch Rule = "third-branch"
 	// RuleSmallWithSibling: a small change while a sibling branch of the
 	// project is in validation - it should ride with a sibling lane.
@@ -234,7 +236,13 @@ func Evaluate(res Result) []Stop {
 		stops = append(stops, Stop{Rule: RuleInValidationConflict, Detail: fmt.Sprintf("conflicts with %s in %s: fold the two branches into one, or wait until that run finishes", c.Label, strings.Join(c.Files, ", "))})
 	}
 	if len(res.Lanes) > MaxOtherBranchesInValidation {
-		stops = append(stops, Stop{Rule: RuleThirdBranch, Detail: fmt.Sprintf("%d other branches of this project are in validation (%s): this would be branch %d; bundle it into one of them or wait", len(res.Lanes), laneNames(res.Lanes), len(res.Lanes)+1)})
+		var detail string
+		if len(res.Lanes) == 1 {
+			detail = fmt.Sprintf("1 other branch of this project is in validation (%s): this would be branch 2; bundle it into that branch or wait", laneNames(res.Lanes))
+		} else {
+			detail = fmt.Sprintf("%d other branches of this project are in validation (%s): this would be branch %d; bundle it into one of them or wait", len(res.Lanes), laneNames(res.Lanes), len(res.Lanes)+1)
+		}
+		stops = append(stops, Stop{Rule: RuleThirdBranch, Detail: detail})
 	}
 	if res.Change != nil && res.Change.Small() && len(res.Lanes) > 0 {
 		stops = append(stops, Stop{Rule: RuleSmallWithSibling, Detail: fmt.Sprintf("small change (%d production lines, %d or fewer) while %s of this project is in validation: hold it with `axi triage --hold`, or ride with the sibling", res.Change.ProductionLines, SmallChangeLines, laneNames(res.Lanes))})
