@@ -50,8 +50,8 @@ func newAxiTriageCmd() *cobra.Command {
 			"                            it cannot be overridden\n" +
 			"  in-validation-conflict    the branch conflicts with a branch of this\n" +
 			"                            project that is in validation now\n" +
-			"  third-branch              two other branches of this project are already\n" +
-			"                            in validation\n" +
+			"  third-branch              another branch of this project is already\n" +
+			"                            in validation (strictly one branch per project)\n" +
 			"  small-change-with-sibling the change has 300 production lines or fewer\n" +
 			"                            while a sibling branch is in validation: ride\n" +
 			"                            with a sibling lane instead\n" +

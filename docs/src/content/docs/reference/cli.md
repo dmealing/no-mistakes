@@ -212,7 +212,7 @@ Before it starts a NEW run (never when it reattaches), `axi run` applies the rul
 | ---- | ---------- |
 | `hold` | `<NM_HOME>/hold` exists (an install is waiting for runs to leave their steps). Cannot be overridden; the daemon refuses the run too. |
 | `in-validation-conflict` | The branch's head cannot merge cleanly with the head of another branch of the same project that is in validation now. |
-| `third-branch` | Two other branches of the same project are already in validation. |
+| `third-branch` | Another branch of the same project is already in validation (strictly one branch per project is allowed). |
 | `small-change-with-sibling` | The change has 300 production lines or fewer ([what counts](#production-lines)) while another branch of the project is in validation: hold it with `axi triage --hold`, or ride with the sibling. |
 | `bundle-over-limit` | The change has more than 1,000 production lines and three or more separate fix commits (see below): a pool of separate fixes that size costs about 1.7 times a single change of the same size and needed a third run far more often, so move a fix to another bundle. A coherent change, with fewer than three separate fix commits, is never stopped for its size: it ships whole. |
 | `held-sibling` | A fix on the [hold list](#hold-list) fits this branch: they share a top-level directory, have the same review class, and together stay inside that class's limit (300 production lines cheap, 600 strong). Fold the held branch into this run. |

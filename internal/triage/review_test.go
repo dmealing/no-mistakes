@@ -310,7 +310,8 @@ func TestStrongReviewLinesLeavesPoolingAlone(t *testing.T) {
 	}
 	small := Change{ProductionLines: 120, Files: []string{"a.go"}}
 	res := Result{Change: &small, Lanes: []Lane{{Branch: "sibling"}}}
-	if got := stopRules(Result{Stops: Evaluate(res)}); got != string(RuleSmallWithSibling) {
-		t.Fatalf("stops = %q, want %s", got, RuleSmallWithSibling)
+	wantStops := string(RuleThirdBranch) + "," + string(RuleSmallWithSibling)
+	if got := stopRules(Result{Stops: Evaluate(res)}); got != wantStops {
+		t.Fatalf("stops = %q, want %s", got, wantStops)
 	}
 }

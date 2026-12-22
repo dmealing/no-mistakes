@@ -2,8 +2,8 @@
 // classifies a branch's change by the paths it touches, suggests the run
 // command and the pre-run review, and applies the fleet rules that decide
 // whether a NEW run may start at all: a hold on new runs (an install in
-// progress), a conflict with a branch already in validation, a third branch of
-// the same project in validation, a small change that has a sibling lane to
+// progress), a conflict with a branch already in validation, another branch of
+// the same project already in validation, a small change that has a sibling lane to
 // ride with, and a bundle of fixes over the bundle limit. It also says which
 // first review the change gets (ReviewFor) and gives bundle-shape notes that
 // never stop a run.
@@ -76,8 +76,9 @@ const StrongBundleLines = 600
 const MaxBundleLines = 1000
 
 // MaxOtherBranchesInValidation is how many OTHER branches of one project may be in
-// validation when a new one starts; the next would be the third.
-const MaxOtherBranchesInValidation = 1
+// validation when a new one starts: 0 means strictly one branch per project in
+// validation at a time.
+const MaxOtherBranchesInValidation = 0
 
 var docsPatterns = []string{
 	"*.md", "*.mdx", "*.rst", "docs/*", ".specify/*", ".claude/*", ".agents/*", ".cursor/*",
