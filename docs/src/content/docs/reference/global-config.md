@@ -738,6 +738,33 @@ Opt-in cap on how many pipeline runs execute at once on this machine. When the c
 
 Fresh queued runs do not survive a daemon restart and must be resubmitted. Recovered parked runs waiting for a slot remain recoverable across a clean shutdown. If the global configuration cannot be read, the daemon keeps the last successfully loaded cap. It is global-only: repository config cannot set it.
 
+### max_build_jobs
+
+Opt-in cap on how many workers build and test tools start, so runs that execute at the same time share this machine's cores instead of each tool using all of them.
+
+|         |                  |
+| ------- | ---------------- |
+| Type    | integer          |
+| Range   | `0` or greater   |
+| Default | `0` (disabled)   |
+
+A good starting value is the number of cores divided by [`test_slots`](#test_slots), or by [`max_concurrent_runs`](#max_concurrent_runs) when that is the tighter limit. When it is positive, every configured command (`commands.*`, machine-local additional checks, and repository gates) and every step agent starts with these variables, so commands an agent runs are capped too:
+
+| Variable | Value for `N` |
+| -------- | ------------- |
+| `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `RAYON_NUM_THREADS` | `N` |
+| `GOMAXPROCS` | `N` |
+| `CMAKE_BUILD_PARALLEL_LEVEL` | `N` |
+| `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` | `N` |
+| `ORG_GRADLE_WORKERS_MAX` | `N` |
+| `MAVEN_OPTS` | existing flags plus `-XX:ActiveProcessorCount=N` |
+| `GRADLE_OPTS` | existing flags plus `-Dorg.gradle.workers.max=N` and `-XX:ActiveProcessorCount=N` |
+| `NM_BUILD_JOBS` | `N`, for your own scripts, such as `make -j"${NM_BUILD_JOBS:-4}"` |
+
+These replace values from the daemon's own environment, except that a processor or worker flag already in `MAVEN_OPTS` or `GRADLE_OPTS` is kept. `MAKEFLAGS` is not set, because `-j` breaks makefiles that rely on undeclared ordering, and neither are `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`, because the JVM prints a notice to stderr for them. The cap is a default for tools that read these variables, not a hard limit: a command that passes its own worker count still uses it, and each process a command starts gets the full `N`.
+
+Edits apply without a daemon restart, to the next command or agent invocation of runs already executing. The `opencode` and `rovodev` agents run as one server per run, so they keep the value that was set when their server started. If the global configuration cannot be read, the daemon keeps the last successfully loaded value. It is global-only: repository config cannot set it.
+
 ### max_load1
 
 Opt-in load limit. While this machine's 1-minute load average is above it, the daemon starts no newly submitted run, and a run about to execute its Test step waits.
@@ -1750,14 +1777,14 @@ Overrides are always declared, never silent: whenever a command runs under any o
 These settings are scoped to configured shell commands and their local checks, not agents, built-in Git operations, forge commands, or repository-declared extra gates.
 
 There is no per-command environment override.
-Toolchain paths (such as `PATH`) and parallelism settings (such as `GOMAXPROCS`) come from the operator's own environment, which the daemon captures at startup and passes to every configured command; [Environment the daemon sees](/no-mistakes/reference/environment/#environment-the-daemon-sees) owns where to set them.
+Toolchain paths (such as `PATH`) and parallelism settings (such as `GOMAXPROCS`) come from the operator's own environment, which the daemon captures at startup and passes to every configured command, with the parallelism settings replaced when [`max_build_jobs`](#max_build_jobs) is set; [Environment the daemon sees](/no-mistakes/reference/environment/#environment-the-daemon-sees) owns where to set them.
 
 `nice: 10` invokes the POSIX `nice -n 10` utility around the command shell, adding ten to its inherited niceness, not setting an absolute priority.
 Positive niceness is refused on Windows; set resource limits in the operator's own environment there.
 A missing `nice` utility fails the command rather than silently ignoring the request.
 
 Before executing an opted-in run, no-mistakes records the full resolved configuration in `<NM_HOME>/logs/<run-id>/command-config.ndjson`, including the unchanged team command strings, added checks, niceness, trusted-config SHA, and tool build.
-It also records the values configured commands inherit from the daemon's environment for `PATH`, `GOMAXPROCS`, `MAKEFLAGS`, `CARGO_BUILD_JOBS`, and `CMAKE_BUILD_PARALLEL_LEVEL`, omitting any that are unset; these values appear only in this file, never in step logs, agent prompts, findings, or the PR.
+It also records the values configured commands inherit from the daemon's environment for `PATH`, `GOMAXPROCS`, `MAKEFLAGS`, `CARGO_BUILD_JOBS`, and `CMAKE_BUILD_PARALLEL_LEVEL`, omitting any that are unset and before any [`max_build_jobs`](#max_build_jobs) cap is applied; these values appear only in this file, never in step logs, agent prompts, findings, or the PR.
 This record is independent of optional eval capture.
 Recovery appends a new snapshot of the configuration it resolves, including removal of a previously active local override.
 A snapshot write failure stops execution before checks run.

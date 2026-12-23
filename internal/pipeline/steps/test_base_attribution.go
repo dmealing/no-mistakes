@@ -166,10 +166,9 @@ func runTestCommandOnBase(sctx *pipeline.StepContext, testCmd, baseSHA string) (
 		}
 		return nil
 	}
-	env := stepEnvironment(sctx)
 	if prepareCmd := strings.TrimSpace(sctx.Config.Commands.Prepare); prepareCmd != "" {
 		stop := startConfiguredCommandHeartbeat(sctx, prepareCmd, configuredCommandHeartbeatInterval)
-		output, exitCode, err := runShellCommandWithPriority(ctx, checkout, env, prepareCmd, sctx.Config.CommandOverrides["prepare"].Nice)
+		output, exitCode, err := runShellCommandWithPriority(ctx, checkout, commandEnvironment(sctx), prepareCmd, sctx.Config.CommandOverrides["prepare"].Nice)
 		stop()
 		if err := exceeded(); err != nil {
 			return "", 0, err
@@ -191,7 +190,7 @@ func runTestCommandOnBase(sctx *pipeline.StepContext, testCmd, baseSHA string) (
 		}
 	}
 	stop := startConfiguredCommandHeartbeat(sctx, testCmd, configuredCommandHeartbeatInterval)
-	output, exitCode, err := runShellCommandWithPriority(ctx, checkout, env, testCmd, sctx.Config.CommandOverrides["test"].Nice)
+	output, exitCode, err := runShellCommandWithPriority(ctx, checkout, commandEnvironment(sctx), testCmd, sctx.Config.CommandOverrides["test"].Nice)
 	stop()
 	if err := exceeded(); err != nil {
 		return "", 0, err

@@ -43,11 +43,12 @@ func (m *RunManager) slotFreeLocked(maxConc int) bool {
 // reconsidered.
 const defaultHostPollInterval = 10 * time.Second
 
-// executionCapLocked reloads the cap, and the host admission settings with it,
-// while m.mu is held. Read the file directly: LoadGlobal treats a missing file
-// as defaults, which would clear a loaded cap during config replacement. The
-// initial zero still means unlimited. A failure is logged when it changes, not
-// on every reload, because waiting runs reload every few seconds.
+// executionCapLocked reloads the cap, and the host admission settings and
+// max_build_jobs with it, while m.mu is held. Read the file directly:
+// LoadGlobal treats a missing file as defaults, which would clear a loaded cap
+// during config replacement. The initial zero still means unlimited. A failure
+// is logged when it changes, not on every reload, because waiting runs reload
+// every few seconds.
 func (m *RunManager) executionCapLocked() int {
 	data, err := os.ReadFile(m.paths.ConfigFile())
 	if err == nil {
@@ -56,6 +57,7 @@ func (m *RunManager) executionCapLocked() int {
 		if err == nil {
 			m.maxConcurrentRuns = global.MaxConcurrentRuns
 			m.hostAdmission = global.HostAdmission
+			m.maxBuildJobs = global.MaxBuildJobs
 		}
 	}
 	if err == nil {
@@ -73,6 +75,14 @@ func (m *RunManager) currentHostAdmission() config.HostAdmission {
 	defer m.mu.Unlock()
 	m.executionCapLocked()
 	return m.hostAdmission
+}
+
+// currentMaxBuildJobs reloads and returns the max_build_jobs cap.
+func (m *RunManager) currentMaxBuildJobs() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.executionCapLocked()
+	return m.maxBuildJobs
 }
 
 // deferForHostLocked reports whether next must stay queued because the host

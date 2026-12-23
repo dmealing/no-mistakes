@@ -98,6 +98,9 @@ type StepContext struct {
 	// in embeddings that never gather evidence.
 	EvidenceDir string
 	Env         []string // extra environment variables for subprocesses (used in tests)
+	// MaxBuildJobs returns the current max_build_jobs value; nil means
+	// Config.MaxBuildJobs. See EnvWithBuildJobs.
+	MaxBuildJobs func() int
 	// RunEnvironment is the run's own environment overlay for step
 	// subprocesses beyond the forge profile's: the package-manager store
 	// locations the daemon picked for this run's worktree (local fork patch).
