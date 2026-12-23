@@ -274,7 +274,10 @@ type GlobalConfig struct {
 	// queue in submission order until a running run finishes, fails, or is
 	// cancelled. Zero (the default) means unlimited. Global-only: it admits
 	// this machine's daemon-wide execution, so no pushed branch may set it.
-	MaxConcurrentRuns         int           `yaml:"-"`
+	MaxConcurrentRuns int `yaml:"-"`
+	// HostAdmission holds work back while this machine is busy. Global-only,
+	// for the same reason as MaxConcurrentRuns.
+	HostAdmission             `yaml:"-"`
 	AgentTimeoutsConfigured   bool          `yaml:"-"`
 	ReviewAgentTimeout        time.Duration `yaml:"-"`
 	TestAgentTimeout          time.Duration `yaml:"-"`
@@ -364,6 +367,10 @@ type globalConfigRaw struct {
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
 	MaxConcurrentRuns         int                        `yaml:"max_concurrent_runs"`
+	MaxLoad1                  float64                    `yaml:"max_load1"`
+	MinAvailMemGiB            float64                    `yaml:"min_avail_mem_gib"`
+	TestSlotLockDir           string                     `yaml:"test_slot_lock_dir"`
+	TestSlotLockCount         *int                       `yaml:"test_slot_lock_count"`
 	ReviewAgentTimeout        string                     `yaml:"review_agent_timeout"`
 	TestAgentTimeout          string                     `yaml:"test_agent_timeout"`
 	AgentWorkingTimeout       string                     `yaml:"agent_working_timeout"`
@@ -1829,6 +1836,13 @@ agent_crash_retries: 0
 # until a running run finishes, fails, or is cancelled. 0 means unlimited.
 # max_concurrent_runs: 1
 
+# Optional headroom checks (Linux). While the 1-minute load average is above
+# max_load1, or available memory is below min_avail_mem_gib, new runs stay
+# pending and a run about to start its Test step waits. Work that is already
+# executing is never stopped. 0 disables each check.
+# max_load1: 32
+# min_avail_mem_gib: 8
+
 # Optional cap for a turn that is still producing output or waiting on a live
 # child. Unset means no extension past agent_timeout. Must be at least
 # agent_timeout. The 10-minute quiet stop still ends a turn that goes idle.
@@ -1885,6 +1899,13 @@ bundle_hold_max: "4h"
 # timeouts start when it gets one) and shows as queued in axi status. A Test
 # step waiting on a decision holds no slot. 0 disables the limit.
 test_slots: 2
+
+# Optional directory of lock files (slot-1.lock, slot-2.lock, ...) shared with
+# other tools on this machine that run heavy tests. When set, the Test step
+# also holds one of these slots while it executes. The count defaults to 3 and
+# must match what the other tools use; 0 disables the shared slots.
+# test_slot_lock_dir: ~/.cache/test-slots
+# test_slot_lock_count: 3
 
 # Maximum time a CLI client waits for an existing daemon socket to accept a
 # connection before failing instead of hanging.
@@ -3178,6 +3199,11 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		return nil, fmt.Errorf("max_concurrent_runs must be 0 or greater (0 means unlimited)")
 	}
 	cfg.MaxConcurrentRuns = raw.MaxConcurrentRuns
+	hostAdmission, err := parseHostAdmission(raw.MaxLoad1, raw.MinAvailMemGiB, raw.TestSlotLockDir, raw.TestSlotLockCount)
+	if err != nil {
+		return nil, err
+	}
+	cfg.HostAdmission = hostAdmission
 	configuredTimeout := false
 	if raw.AgentTimeout != "" {
 		d, err := parsePositiveDuration("agent_timeout", raw.AgentTimeout)

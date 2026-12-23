@@ -10,6 +10,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/hosthealth"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -38,9 +39,15 @@ func (m *RunManager) slotFreeLocked(maxConc int) bool {
 	return maxConc <= 0 || len(m.executors) < maxConc
 }
 
-// executionCapLocked reloads the cap while m.mu is held. Read the file directly:
-// LoadGlobal treats a missing file as defaults, which would clear a loaded cap
-// during config replacement. The initial zero still means unlimited.
+// defaultHostPollInterval is how often a run held back for host headroom is
+// reconsidered.
+const defaultHostPollInterval = 10 * time.Second
+
+// executionCapLocked reloads the cap, and the host admission settings with it,
+// while m.mu is held. Read the file directly: LoadGlobal treats a missing file
+// as defaults, which would clear a loaded cap during config replacement. The
+// initial zero still means unlimited. A failure is logged when it changes, not
+// on every reload, because waiting runs reload every few seconds.
 func (m *RunManager) executionCapLocked() int {
 	data, err := os.ReadFile(m.paths.ConfigFile())
 	if err == nil {
@@ -48,12 +55,56 @@ func (m *RunManager) executionCapLocked() int {
 		global, err = config.LoadGlobalFromBytes(data)
 		if err == nil {
 			m.maxConcurrentRuns = global.MaxConcurrentRuns
+			m.hostAdmission = global.HostAdmission
 		}
 	}
-	if err != nil {
+	if err == nil {
+		m.configErr = ""
+	} else if msg := err.Error(); msg != m.configErr {
+		m.configErr = msg
 		slog.Warn("failed to load global config for execution cap; retaining previous limit", "error", err)
 	}
 	return m.maxConcurrentRuns
+}
+
+// currentHostAdmission reloads and returns the host admission settings.
+func (m *RunManager) currentHostAdmission() config.HostAdmission {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.executionCapLocked()
+	return m.hostAdmission
+}
+
+// deferForHostLocked reports whether next must stay queued because the host
+// has no headroom, and schedules the re-check when it must. Only the start and
+// end of a deferral are logged. A recovered run is never deferred: it started
+// before the restart, and it has to resume for its gate to be answerable.
+// Callers must hold m.mu.
+func (m *RunManager) deferForHostLocked(next queuedRun) bool {
+	if next.recovered != nil {
+		return false
+	}
+	reason := hosthealth.Shortfall(m.hostAdmission.MaxLoad1, m.hostAdmission.MinAvailMemGiB, m.hostHealth)
+	if reason == "" {
+		if m.hostDeferred {
+			m.hostDeferred = false
+			slog.Info("host has headroom again; admitting queued runs")
+		}
+		return false
+	}
+	if !m.hostDeferred {
+		m.hostDeferred = true
+		slog.Info("deferring queued run until the host has headroom", "run_id", next.runID, "branch", next.branch, "reason", reason)
+	}
+	if m.hostRetry == nil {
+		m.hostRetry = time.AfterFunc(m.hostPollInterval, func() {
+			m.mu.Lock()
+			m.hostRetry = nil
+			m.mu.Unlock()
+			m.pumpQueue()
+		})
+	}
+	return true
 }
 
 func (m *RunManager) reserveAdmission() uint64 {
@@ -112,6 +163,9 @@ func (m *RunManager) pumpQueue() {
 			return
 		}
 		next := m.runQueue[i]
+		if m.deferForHostLocked(next) {
+			return
+		}
 		m.runQueue = slices.Delete(m.runQueue, i, i+1)
 		m.executors[next.runID] = next.executor
 		m.cancels[next.runID] = next.cancel
@@ -119,6 +173,9 @@ func (m *RunManager) pumpQueue() {
 		m.ciWakes[next.runID] = make(chan struct{}, 1)
 		slog.Info("starting admitted run", "run_id", next.runID, "branch", next.branch)
 		next.spawn()
+	}
+	if len(m.runQueue) == 0 {
+		m.hostDeferred = false
 	}
 }
 

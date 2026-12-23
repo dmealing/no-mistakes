@@ -104,6 +104,9 @@ type Executor struct {
 	// testSlots is the pool the Test step takes its slot from; nil means the
 	// step is not capped. See SetTestSlotPool.
 	testSlots *testslots.Pool
+	// testHost makes the Test step wait for host headroom and a shared slot;
+	// nil means it does neither. See SetTestHostGate.
+	testHost *TestHostGate
 
 	onEvent EventFunc
 
