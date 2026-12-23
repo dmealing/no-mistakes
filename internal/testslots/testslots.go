@@ -2,8 +2,10 @@
 //
 // A Pool is a counting semaphore held in the daemon's memory and shared by
 // every run's executor, so the cap spans all repositories the daemon serves.
-// Waiters are admitted in arrival order. Nothing is persisted: a slot ends
-// with its Lease, and a daemon restart starts with every slot free.
+// Waiters are admitted in arrival order, except that slots reserved for a
+// repository stay open for it and its waiters go first (see SetReservations).
+// Nothing is persisted: a slot ends with its Lease, and a daemon restart starts
+// with every slot free.
 package testslots
 
 import (
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/slotreserve"
 )
 
 // DefaultNotifyInterval is the longest a waiter stays silent: onWait is
@@ -53,23 +57,39 @@ type WaitState struct {
 	Queued  int
 	Waited  time.Duration
 	Holders []Holder
+	// Limit is the cap the caller is waiting under.
+	Limit int
+	// KeptOpen is how many free slots the caller may not take because they
+	// are reserved for other repositories.
+	KeptOpen int
 }
 
 // Describe renders the state for a human, e.g. "position 2 of 3 in the queue,
 // waiting 4m0s; slot holders: run abc (feature), slot held 12m0s".
 func (s WaitState) Describe() string {
-	return fmt.Sprintf("position %d of %d in the queue, waiting %s; slot holders: %s",
-		s.Position, s.Queued, s.Waited.Truncate(time.Second), DescribeHolders(s.Holders))
+	holders := "none"
+	if len(s.Holders) > 0 {
+		holders = DescribeHolders(s.Holders)
+	}
+	line := fmt.Sprintf("position %d of %d in the queue, waiting %s; slot holders: %s",
+		s.Position, s.Queued, s.Waited.Truncate(time.Second), holders)
+	if s.KeptOpen > 0 {
+		line += fmt.Sprintf("; free slots reserved for other repositories: %d", s.KeptOpen)
+	}
+	return line
 }
 
 // Pool is the shared set of held slots and the queue behind them. The zero
 // value is ready to use. The cap is not a property of the pool: each Acquire
 // passes the limit from its own run's config, so a config edit applies to the
-// next run without a daemon restart.
+// next run without a daemon restart. While reservations are in force their own
+// limit applies to every caller instead.
 type Pool struct {
 	mu      sync.Mutex
 	holders []*Lease
 	waiters []*waiter
+
+	reservations func() (limit int, reserved map[string]int)
 
 	notifyInterval time.Duration
 }
@@ -79,15 +99,30 @@ func NewPool() *Pool {
 	return &Pool{}
 }
 
+// SetReservations installs the source of the slot reservations, keyed by
+// normalized remote; see slotreserve.Next for the rules. It is read on every
+// admission decision, so an edit reaches callers that are already waiting. The
+// limit comes with it because a waiting run's own limit can predate the
+// reservations, and the two only fit together as one configuration. No
+// reservations means plain arrival order under each caller's own limit.
+//
+// Call it before the pool is shared. source runs under the pool's lock and
+// must not call back into the pool.
+func (p *Pool) SetReservations(source func() (limit int, reserved map[string]int)) {
+	p.reservations = source
+}
+
 // Lease is a held slot. Release is idempotent and safe on a nil receiver.
 type Lease struct {
 	pool   *Pool
 	holder Holder
+	remote string
 }
 
 type waiter struct {
-	limit int
-	label string
+	limit  int
+	label  string
+	remote string
 	// lease is set under Pool.mu when the waiter is admitted.
 	lease *Lease
 	// wake is signalled when the waiter is admitted or the holder set or its
@@ -116,6 +151,8 @@ func (l *Lease) Release() {
 
 // Acquire blocks until fewer than limit slots are held and every earlier
 // waiter has been admitted, or ctx ends. It never fails for lack of a slot.
+// remote is the normalized remote of the caller's repository, which
+// reservations go by and may admit out of order; "" has none.
 // A limit <= 0, or a nil pool, means unlimited: it returns at once with a nil
 // Lease.
 //
@@ -128,7 +165,7 @@ func (l *Lease) Release() {
 // the caller can start its own budget clocks at acquisition. A wait that ends
 // without a slot reports its length too, so the caller never books queue
 // time as its own.
-func (p *Pool) Acquire(ctx context.Context, limit int, label string, onWait func(WaitState, bool)) (*Lease, time.Duration, error) {
+func (p *Pool) Acquire(ctx context.Context, limit int, label, remote string, onWait func(WaitState, bool)) (*Lease, time.Duration, error) {
 	if p == nil || limit <= 0 {
 		return nil, 0, nil
 	}
@@ -136,14 +173,17 @@ func (p *Pool) Acquire(ctx context.Context, limit int, label string, onWait func
 		return nil, 0, err
 	}
 	p.mu.Lock()
-	if len(p.waiters) == 0 && len(p.holders) < limit {
-		lease := p.grantLocked(label)
-		p.mu.Unlock()
-		return lease, 0, nil
-	}
 	start := time.Now()
-	w := &waiter{limit: limit, label: label, wake: make(chan struct{}, 1)}
+	w := &waiter{limit: limit, label: label, remote: remote, wake: make(chan struct{}, 1)}
 	p.waiters = append(p.waiters, w)
+	// Reservations can admit this caller, or queue it, ahead of others.
+	if p.admitLocked() || p.reservedLocked(remote) {
+		p.signalOthersLocked(w)
+	}
+	if w.lease != nil {
+		p.mu.Unlock()
+		return w.lease, 0, nil
+	}
 	state := p.waitStateLocked(w, start)
 	interval := p.notifyInterval
 	p.mu.Unlock()
@@ -165,11 +205,12 @@ func (p *Pool) Acquire(ctx context.Context, limit int, label string, onWait func
 			if lease == nil {
 				i := slices.Index(p.waiters, w)
 				p.waiters = slices.Delete(p.waiters, i, i+1)
-				admitted := p.admitLocked()
-				// Every waiter that was behind this one moved up a place;
-				// if a slot was handed out, every waiter's holders changed.
+				moved := p.admitLocked() || p.reservedLocked(remote)
+				// Every waiter that was behind this one moved up a place; if a
+				// slot was handed out, every waiter's holders changed. A
+				// reserved waiter was ahead of earlier arrivals too.
 				for j, o := range p.waiters {
-					if admitted || j >= i {
+					if moved || j >= i {
 						o.signal()
 					}
 				}
@@ -184,6 +225,10 @@ func (p *Pool) Acquire(ctx context.Context, limit int, label string, onWait func
 			changed = false
 		}
 		p.mu.Lock()
+		if !changed && p.admitLocked() {
+			// The reservations were edited while no slot changed hands.
+			p.signalOthersLocked(w)
+		}
 		lease := w.lease
 		if lease == nil {
 			state = p.waitStateLocked(w, start)
@@ -202,35 +247,115 @@ func (w *waiter) signal() {
 	}
 }
 
-func (p *Pool) grantLocked(label string) *Lease {
-	lease := &Lease{pool: p, holder: Holder{Label: label, Since: time.Now()}}
-	p.holders = append(p.holders, lease)
-	return lease
+func (p *Pool) signalOthersLocked(w *waiter) {
+	for _, o := range p.waiters {
+		if o != w {
+			o.signal()
+		}
+	}
 }
 
-// admitLocked hands free slots to the waiters at the head of the queue and
-// reports whether it admitted any. It stops at the first waiter whose limit
-// is reached, so a later waiter never overtakes an earlier one.
+// admitLocked hands free slots to the waiters whose turn it is and reports
+// whether it admitted any.
 func (p *Pool) admitLocked() bool {
+	limit, reserved := p.reservationsLocked()
 	admitted := false
-	for len(p.waiters) > 0 && len(p.holders) < p.waiters[0].limit {
-		w := p.waiters[0]
-		p.waiters = p.waiters[1:]
-		w.lease = p.grantLocked(w.label)
+	for {
+		i := p.nextLocked(limit, reserved)
+		if i < 0 {
+			return admitted
+		}
+		w := p.waiters[i]
+		p.waiters = slices.Delete(p.waiters, i, i+1)
+		w.lease = &Lease{pool: p, holder: Holder{Label: w.label, Since: time.Now()}, remote: w.remote}
+		p.holders = append(p.holders, w.lease)
 		w.signal()
 		admitted = true
 	}
-	return admitted
+}
+
+// nextLocked returns the index of the waiter to admit next, or -1. Without
+// reservations only the head of the queue qualifies, so a later waiter never
+// overtakes an earlier one, not even one whose own limit is lower.
+func (p *Pool) nextLocked(limit int, reserved map[string]int) int {
+	if len(p.waiters) == 0 {
+		return -1
+	}
+	if len(reserved) == 0 {
+		if len(p.holders) < p.waiters[0].limit {
+			return 0
+		}
+		return -1
+	}
+	queue := make([]slotreserve.Waiter, len(p.waiters))
+	for i, w := range p.waiters {
+		queue[i] = slotreserve.Waiter{Remote: w.remote, Ready: true}
+	}
+	return slotreserve.Next(limit, len(p.holders), reserved, p.activeLocked(), queue)
+}
+
+func (p *Pool) reservationsLocked() (int, map[string]int) {
+	if p.reservations == nil {
+		return 0, nil
+	}
+	return p.reservations()
+}
+
+// reservedLocked reports whether remote has a reservation.
+func (p *Pool) reservedLocked(remote string) bool {
+	if remote == "" {
+		return false
+	}
+	_, reserved := p.reservationsLocked()
+	return reserved[remote] > 0
+}
+
+// activeLocked counts the held slots per remote.
+func (p *Pool) activeLocked() map[string]int {
+	active := make(map[string]int)
+	for _, l := range p.holders {
+		active[l.remote]++
+	}
+	return active
 }
 
 // waitStateLocked reports where the queued waiter w stands.
 func (p *Pool) waitStateLocked(w *waiter, start time.Time) WaitState {
-	return WaitState{
+	state := WaitState{
 		Position: slices.Index(p.waiters, w) + 1,
 		Queued:   len(p.waiters),
 		Waited:   time.Since(start),
 		Holders:  p.holdersLocked(),
+		Limit:    w.limit,
 	}
+	limit, reserved := p.reservationsLocked()
+	if len(reserved) == 0 {
+		return state
+	}
+	state.Limit = limit
+	state.Position = p.priorityPositionLocked(w, reserved)
+	// A waiter is only queued while free slots exist if they are not its own.
+	state.KeptOpen = max(0, limit-len(p.holders))
+	return state
+}
+
+// priorityPositionLocked is w's 1-based place in admission order: waiters an
+// open reserved slot is waiting for, then other waiters with a reservation,
+// then the rest, each in arrival order.
+func (p *Pool) priorityPositionLocked(w *waiter, reserved map[string]int) int {
+	open := slotreserve.Open(reserved, p.activeLocked())
+	var groups [3][]*waiter
+	for _, o := range p.waiters {
+		group := 2
+		if open[o.remote] > 0 {
+			open[o.remote]--
+			group = 0
+		} else if reserved[o.remote] > 0 {
+			group = 1
+		}
+		groups[group] = append(groups[group], o)
+	}
+	return slices.Index(slices.Concat(groups[:]...), w) + 1
 }
 
 func (p *Pool) holdersLocked() []Holder {

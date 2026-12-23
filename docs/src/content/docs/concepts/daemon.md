@@ -125,7 +125,9 @@ If you push to the same branch while a run is already active, the daemon:
 
 Runs on different branches can execute concurrently. See
 [`max_concurrent_runs`](/no-mistakes/reference/global-config/#max_concurrent_runs)
-for daemon-wide execution limits and queue behavior.
+for daemon-wide execution limits and queue behavior, and
+[`reserved_slots`](/no-mistakes/reference/global-config/#reserved_slots) to keep
+slots open for named repositories.
 
 This is another reason the daemon exists: branch-level coordination is easier to
 reason about in one long-lived process than inside independent hook invocations.

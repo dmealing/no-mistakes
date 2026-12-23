@@ -18,7 +18,7 @@ func TestExecutor_TestStepQueuesForSlotAndDoesNotCountWait(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	cfg := &config.Config{TestSlots: 1}
 	pool := testslots.NewPool()
-	held, _, err := pool.Acquire(context.Background(), 1, "run other (feature)", nil)
+	held, _, err := pool.Acquire(context.Background(), 1, "run other (feature)", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func requireSlotFree(t *testing.T, pool *testslots.Pool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	lease, waited, err := pool.Acquire(ctx, 1, "probe", nil)
+	lease, waited, err := pool.Acquire(ctx, 1, "probe", "", nil)
 	if err != nil || waited != 0 {
 		t.Fatalf("slot still held: waited %v, err %v", waited, err)
 	}
@@ -123,7 +123,7 @@ func TestExecutor_TestStepWithAFreeSlotLogsNoWait(t *testing.T) {
 func TestExecutor_CancelledQueueWaitIsNotRecordedAsTestStepTime(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	pool := testslots.NewPool()
-	held, _, err := pool.Acquire(context.Background(), 1, "run other (feature)", nil)
+	held, _, err := pool.Acquire(context.Background(), 1, "run other (feature)", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func (s *abortedStep) Execute(sctx *StepContext) (*StepOutcome, error) {
 func TestExecutor_NonTestStepsIgnoreSlots(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	pool := testslots.NewPool()
-	held, _, _ := pool.Acquire(context.Background(), 1, "run other (feature)", nil)
+	held, _, _ := pool.Acquire(context.Background(), 1, "run other (feature)", "", nil)
 	defer held.Release()
 	exec := NewExecutor(database, p, &config.Config{TestSlots: 1}, nil, []Step{newPassStep(types.StepLint)}, nil)
 	exec.SetTestSlotPool(pool)
@@ -210,7 +210,7 @@ func TestExecutor_NonTestStepsIgnoreSlots(t *testing.T) {
 func TestExecutor_TestSlotsZeroIsUnlimited(t *testing.T) {
 	database, p, run, repo := setupTest(t)
 	pool := testslots.NewPool()
-	held, _, _ := pool.Acquire(context.Background(), 1, "run other (feature)", nil)
+	held, _, _ := pool.Acquire(context.Background(), 1, "run other (feature)", "", nil)
 	defer held.Release()
 	step := newPassStep(types.StepTest)
 	exec := NewExecutor(database, p, &config.Config{TestSlots: 0}, nil, []Step{step}, nil)
@@ -219,5 +219,39 @@ func TestExecutor_TestSlotsZeroIsUnlimited(t *testing.T) {
 	defer cancel()
 	if err := exec.Execute(ctx, run, repo, t.TempDir()); err != nil || step.callCount() != 1 {
 		t.Fatalf("test step did not run with the cap disabled: calls %d, err %v", step.callCount(), err)
+	}
+}
+
+// The Test step's request must carry its repository's remote, or a reservation
+// for that repository could never match.
+func TestExecutor_TestStepTakesItsRepositorysReservedSlot(t *testing.T) {
+	for _, tc := range []struct {
+		upstream string
+		wantRun  bool
+	}{
+		{"https://github.com/Acme/Priority-App", true},
+		{"https://github.com/acme/other-app", false},
+	} {
+		t.Run(tc.upstream, func(t *testing.T) {
+			database, p, run, repo := setupTest(t)
+			repo.UpstreamURL = tc.upstream
+			pool := testslots.NewPool()
+			pool.SetReservations(func() (int, map[string]int) {
+				return 1, map[string]int{"github.com/acme/priority-app": 1}
+			})
+			step := newPassStep(types.StepTest)
+			exec := NewExecutor(database, p, &config.Config{TestSlots: 1}, nil, []Step{step}, nil)
+			exec.SetTestSlotPool(pool)
+			timeout := 20 * time.Second
+			if !tc.wantRun {
+				timeout = 500 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			err := exec.Execute(ctx, run, repo, t.TempDir())
+			if ran := err == nil && step.callCount() == 1; ran != tc.wantRun {
+				t.Fatalf("test step ran = %v (err %v), want %v", ran, err, tc.wantRun)
+			}
+		})
 	}
 }

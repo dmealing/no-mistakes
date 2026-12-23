@@ -70,14 +70,17 @@ type RunManager struct {
 	// the max_concurrent_runs cap, in submission order. Guarded by mu; see
 	// run_queue.go.
 	runQueue          []queuedRun
+	runRemotes        map[string]string // runID → normalized remote of each run in executors
+	reservedSlots     map[string]int    // normalized remote → reserved slots
+	testSlotCap       int               // current test_slots, paired with reservedSlots
 	nextAdmission     uint64
 	maxConcurrentRuns int
 	hostAdmission     config.HostAdmission
 	configErr         string            // last logged config load error; "" after a success
 	hostHealth        hosthealth.Reader // test seam
-	hostPollInterval  time.Duration     // test seam: re-check interval while deferring
+	hostPollInterval  time.Duration     // test seam: queue re-check interval
 	hostDeferred      bool              // a queued run is being held back for host headroom
-	hostRetry         *time.Timer       // pending re-check; nil when none is scheduled
+	queueRetry        *time.Timer       // pending queue re-check; nil when none is scheduled
 	wg                sync.WaitGroup    // tracks background run goroutines
 	shuttingDown      atomic.Bool       // prevents new runs during shutdown
 
@@ -141,8 +144,9 @@ func NewRunManager(database *db.DB, p *paths.Paths, stepFactory StepFactory) *Ru
 	if stepFactory == nil {
 		stepFactory = func() []pipeline.Step { return steps.AllSteps() }
 	}
-	return &RunManager{
+	m := &RunManager{
 		executors:       make(map[string]*pipeline.Executor),
+		runRemotes:      make(map[string]string),
 		cancels:         make(map[string]context.CancelCauseFunc),
 		dones:           make(map[string]chan struct{}),
 		handoffRequests: make(map[string]*handoffRequest),
@@ -161,6 +165,8 @@ func NewRunManager(database *db.DB, p *paths.Paths, stepFactory StepFactory) *Ru
 		stateRevs:     make(map[string]int64),
 		completedRuns: make(map[string]bool),
 	}
+	m.testSlots.SetReservations(m.testSlotReservations)
+	return m
 }
 
 // newExecutor is the one place the daemon builds a run's executor, so every
@@ -559,7 +565,8 @@ func (m *RunManager) resumeRecoveredRuns(plans []recoveredRunPlan) {
 }
 
 func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
-	sequence := m.reserveAdmission()
+	remote := config.RepositoryRemoteKey(plan.repo.UpstreamURL)
+	sequence := m.reserveAdmission(remote)
 	defer m.releaseAdmission(sequence)
 	if m.shuttingDown.Load() {
 		_ = plan.agent.Close()
@@ -607,6 +614,7 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 				}
 				m.mu.Lock()
 				delete(m.executors, plan.run.ID)
+				delete(m.runRemotes, plan.run.ID)
 				delete(m.cancels, plan.run.ID)
 				delete(m.dones, plan.run.ID)
 				m.resolveHandoffRequestLocked(plan.run.ID, errors.New("run ended before handoff"))
@@ -651,7 +659,7 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 		}()
 	}
 	m.admitRun(sequence, queuedRun{
-		runID: plan.run.ID, repoID: plan.repo.ID, branch: plan.run.Branch,
+		runID: plan.run.ID, repoID: plan.repo.ID, branch: plan.run.Branch, remote: remote,
 		gateDir: plan.gateDir, wtDir: plan.workDir, recovered: plan.run,
 		executor: executor, cancel: cancel, done: done, agent: plan.agent, spawn: spawn,
 	})
@@ -1615,7 +1623,7 @@ func (m *RunManager) withBranchLock(repoID, branch string, action func() (string
 // the repository/branch lock. Proof fields are empty for ordinary launches,
 // and retry is nil for every run that does not continue a failed one.
 func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, source, launchNonce, validationGeneration, intentDigest, prBaseBranch string, omitIntent bool, inheritedPRURL, planID string, closingIssues []string, retry *retryLaunch, profiles ...*agentcfg.PiProfile) (string, error) {
-	sequence := m.reserveAdmission()
+	sequence := m.reserveAdmission(config.RepositoryRemoteKey(repo.UpstreamURL))
 	defer m.releaseAdmission(sequence)
 	branchRole := telemetryBranchRole(branch, repo.DefaultBranch)
 	trackStartFailure := func(stage string) {
@@ -2144,6 +2152,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 				// Remove tracking.
 				m.mu.Lock()
 				delete(m.executors, run.ID)
+				delete(m.runRemotes, run.ID)
 				delete(m.cancels, run.ID)
 				delete(m.dones, run.ID)
 				m.resolveHandoffRequestLocked(run.ID, errors.New("run ended before handoff"))
@@ -2203,6 +2212,8 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	bgOwnsWorktree = true
 	m.admitRun(sequence, queuedRun{
 		runID: run.ID, repoID: repo.ID, branch: branch,
+		// Resolved again: setup may have refreshed the repository's URLs.
+		remote:  config.RepositoryRemoteKey(repo.UpstreamURL),
 		gateDir: gateDir, wtDir: wtDir,
 		executor: executor, cancel: cancel, done: done, agent: ag, spawn: spawn,
 	})
@@ -2564,9 +2575,9 @@ func (m *RunManager) Shutdown() {
 	var queued []queuedRun
 	queued = append(queued, m.runQueue...)
 	m.runQueue = nil
-	if m.hostRetry != nil {
-		m.hostRetry.Stop()
-		m.hostRetry = nil
+	if m.queueRetry != nil {
+		m.queueRetry.Stop()
+		m.queueRetry = nil
 	}
 	m.mu.Unlock()
 	for _, qe := range queued {

@@ -17,7 +17,7 @@ func queue(t *testing.T, p *Pool, limit int, label string) <-chan *Lease {
 	var once sync.Once
 	got := make(chan *Lease, 1)
 	go func() {
-		lease, _, err := p.Acquire(context.Background(), limit, label, func(WaitState, bool) {
+		lease, _, err := p.Acquire(context.Background(), limit, label, "", func(WaitState, bool) {
 			once.Do(func() { close(queued) })
 		})
 		if err != nil {
@@ -64,7 +64,7 @@ func TestPoolNeverAdmitsMoreThanTheLimit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			lease, _, err := p.Acquire(context.Background(), limit, "caller", nil)
+			lease, _, err := p.Acquire(context.Background(), limit, "caller", "", nil)
 			if err != nil {
 				t.Error(err)
 				return
@@ -90,7 +90,7 @@ func TestPoolNeverAdmitsMoreThanTheLimit(t *testing.T) {
 func TestFreeSlotIsTakenAtOnceWithNoWait(t *testing.T) {
 	p := NewPool()
 	for _, label := range []string{"a", "b"} {
-		lease, waited, err := p.Acquire(context.Background(), 2, label, func(WaitState, bool) {
+		lease, waited, err := p.Acquire(context.Background(), 2, label, "", func(WaitState, bool) {
 			t.Errorf("%s: onWait called although a slot was free", label)
 		})
 		if err != nil || lease == nil || waited != 0 {
@@ -103,7 +103,7 @@ func TestFreeSlotIsTakenAtOnceWithNoWait(t *testing.T) {
 // slot, so a long-queued run is never overtaken by a later one.
 func TestWaitersAreAdmittedInArrivalOrder(t *testing.T) {
 	p := NewPool()
-	held, _, _ := p.Acquire(context.Background(), 1, "holder", nil)
+	held, _, _ := p.Acquire(context.Background(), 1, "holder", "", nil)
 	first := queue(t, p, 1, "first")
 	second := queue(t, p, 1, "second")
 	third := queue(t, p, 1, "third")
@@ -124,8 +124,8 @@ func TestWaitersAreAdmittedInArrivalOrder(t *testing.T) {
 // A new caller must not take a freed slot ahead of a run already waiting.
 func TestNewCallerQueuesBehindExistingWaiters(t *testing.T) {
 	p := NewPool()
-	a, _, _ := p.Acquire(context.Background(), 2, "a", nil)
-	b, _, _ := p.Acquire(context.Background(), 2, "b", nil)
+	a, _, _ := p.Acquire(context.Background(), 2, "a", "", nil)
+	b, _, _ := p.Acquire(context.Background(), 2, "b", "", nil)
 	defer b.Release()
 	// The waiter's own limit of 1 keeps it queued after a slot frees up.
 	strict := queue(t, p, 1, "strict")
@@ -138,13 +138,13 @@ func TestNewCallerQueuesBehindExistingWaiters(t *testing.T) {
 
 func TestReleaseIsIdempotentAndNilSafe(t *testing.T) {
 	p := NewPool()
-	a, _, _ := p.Acquire(context.Background(), 1, "a", nil)
+	a, _, _ := p.Acquire(context.Background(), 1, "a", "", nil)
 	a.Release()
 	a.Release()
 	(*Lease)(nil).Release()
 
 	// The second Release must not have freed a slot it no longer held.
-	b, _, err := p.Acquire(context.Background(), 1, "b", nil)
+	b, _, err := p.Acquire(context.Background(), 1, "b", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,10 +155,10 @@ func TestReleaseIsIdempotentAndNilSafe(t *testing.T) {
 
 func TestUnlimitedNeverBlocks(t *testing.T) {
 	p := NewPool()
-	held, _, _ := p.Acquire(context.Background(), 1, "holder", nil)
+	held, _, _ := p.Acquire(context.Background(), 1, "holder", "", nil)
 	defer held.Release()
 	for _, pool := range []*Pool{p, nil} {
-		lease, waited, err := pool.Acquire(context.Background(), 0, "unlimited", nil)
+		lease, waited, err := pool.Acquire(context.Background(), 0, "unlimited", "", nil)
 		if err != nil || waited != 0 {
 			t.Fatalf("unlimited acquire: waited %v, err %v", waited, err)
 		}
@@ -170,7 +170,7 @@ func TestUnlimitedNeverBlocks(t *testing.T) {
 
 func TestCancelledWaitReportsItsLengthAndLeavesTheQueue(t *testing.T) {
 	p := NewPool()
-	held, _, _ := p.Acquire(context.Background(), 1, "holder", nil)
+	held, _, _ := p.Acquire(context.Background(), 1, "holder", "", nil)
 
 	const timeout = 50 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -178,7 +178,7 @@ func TestCancelledWaitReportsItsLengthAndLeavesTheQueue(t *testing.T) {
 	deadline, _ := ctx.Deadline()
 	var queuedAt time.Time
 	called := time.Now()
-	lease, waited, err := p.Acquire(ctx, 1, "cancelled", func(WaitState, bool) {
+	lease, waited, err := p.Acquire(ctx, 1, "cancelled", "", func(WaitState, bool) {
 		if queuedAt.IsZero() {
 			queuedAt = time.Now()
 		}
@@ -197,7 +197,7 @@ func TestCancelledWaitReportsItsLengthAndLeavesTheQueue(t *testing.T) {
 
 	// The cancelled waiter is gone: the freed slot is free for the next caller.
 	held.Release()
-	next, waited, err := p.Acquire(context.Background(), 1, "next", nil)
+	next, waited, err := p.Acquire(context.Background(), 1, "next", "", nil)
 	if err != nil || waited != 0 {
 		t.Fatalf("slot kept by a cancelled waiter: waited %v, err %v", waited, err)
 	}
@@ -208,14 +208,14 @@ func TestCancelledWaitReportsItsLengthAndLeavesTheQueue(t *testing.T) {
 // behind it.
 func TestCancelledHeadWaiterDoesNotBlockTheNext(t *testing.T) {
 	p := NewPool()
-	held, _, _ := p.Acquire(context.Background(), 1, "holder", nil)
+	held, _, _ := p.Acquire(context.Background(), 1, "holder", "", nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	headQueued := make(chan struct{})
 	var once sync.Once
 	headDone := make(chan error, 1)
 	go func() {
-		_, _, err := p.Acquire(ctx, 1, "head", func(WaitState, bool) { once.Do(func() { close(headQueued) }) })
+		_, _, err := p.Acquire(ctx, 1, "head", "", func(WaitState, bool) { once.Do(func() { close(headQueued) }) })
 		headDone <- err
 	}()
 	<-headQueued
@@ -236,7 +236,7 @@ func TestCancelledHeadWaiterDoesNotBlockTheNext(t *testing.T) {
 func TestOnWaitNamesHoldersOnChangeAndHeartbeats(t *testing.T) {
 	p := NewPool()
 	p.notifyInterval = 20 * time.Millisecond
-	held, _, _ := p.Acquire(context.Background(), 1, "run a (one)", nil)
+	held, _, _ := p.Acquire(context.Background(), 1, "run a (one)", "", nil)
 	first := queue(t, p, 1, "run b (two)")
 
 	type call struct {
@@ -248,7 +248,7 @@ func TestOnWaitNamesHoldersOnChangeAndHeartbeats(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		_, _, _ = p.Acquire(ctx, 1, "run c (three)", func(state WaitState, changed bool) {
+		_, _, _ = p.Acquire(ctx, 1, "run c (three)", "", func(state WaitState, changed bool) {
 			labels := make([]string, 0, len(state.Holders))
 			for _, h := range state.Holders {
 				labels = append(labels, h.Label)
@@ -301,7 +301,7 @@ func enqueue(t *testing.T, p *Pool, ctx context.Context, limit int, label string
 	var once sync.Once
 	got := make(chan acquired, 1)
 	go func() {
-		lease, _, err := p.Acquire(ctx, limit, label, func(WaitState, bool) {
+		lease, _, err := p.Acquire(ctx, limit, label, "", func(WaitState, bool) {
 			once.Do(func() { close(queued) })
 		})
 		got <- acquired{lease, err}
@@ -345,7 +345,7 @@ func requireQueueState(t *testing.T, p *Pool, wantHolders, wantWaiters []string)
 // is proven by the pool's own state, not by goroutine timing.
 func TestSlotsGoToWaitersInTheOrderTheyStartedWaiting(t *testing.T) {
 	p := NewPool()
-	lease, _, err := p.Acquire(context.Background(), 1, "holder", nil)
+	lease, _, err := p.Acquire(context.Background(), 1, "holder", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestSlotsGoToWaitersInTheOrderTheyStartedWaiting(t *testing.T) {
 // change worth logging even though no slot changed hands.
 func TestWaiterAheadCancellingIsReportedAsAChange(t *testing.T) {
 	p := NewPool()
-	held, _, _ := p.Acquire(context.Background(), 1, "holder", nil)
+	held, _, _ := p.Acquire(context.Background(), 1, "holder", "", nil)
 	defer held.Release()
 	ctx, cancelAhead := context.WithCancel(context.Background())
 	defer cancelAhead()
@@ -412,7 +412,7 @@ func TestWaiterAheadCancellingIsReportedAsAChange(t *testing.T) {
 	behindCtx, cancelBehind := context.WithCancel(context.Background())
 	defer cancelBehind()
 	go func() {
-		_, _, _ = p.Acquire(behindCtx, 1, "behind", func(state WaitState, changed bool) {
+		_, _, _ = p.Acquire(behindCtx, 1, "behind", "", func(state WaitState, changed bool) {
 			if changed {
 				positions <- state
 			}
