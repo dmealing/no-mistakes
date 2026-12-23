@@ -101,7 +101,10 @@ func newAxiTriageCmd() *cobra.Command {
 			"A repository may add risk globs in .nm-triage-risk, and its own\n" +
 			"scripts/nm-triage.sh tier wins over the built-in one here and in\n" +
 			"`axi run` (a risk path still lifts any tier to RISK; not consulted with\n" +
-			"--base). When that script fails or prints no TIER: line, repo_script\n" +
+			"--base). It may print TIER: DOCS, TEST or FULL (FULL is CODE); DATA and\n" +
+			"CONTENT mean DOCS. A change it calls DOCS or TEST that a risk path lifts\n" +
+			"to RISK still gets the independent review, never a simplification pass.\n" +
+			"When that script fails or prints no TIER: line, repo_script\n" +
 			"says so and the built-in tier is used.\n\n" +
 			"Hold list: --hold [--note TEXT] puts the current branch on the machine-wide\n" +
 			"<NM_HOME>/" + triage.BundleHoldsName + " (project, branch, head, production lines,\n" +
@@ -314,7 +317,7 @@ func repoScriptOverride(ctx context.Context, root string) (triage.Tier, string) 
 		return triage.TierCode, ""
 	case strings.HasPrefix(m[1], "TEST"):
 		return triage.TierTest, ""
-	case m[1] == "DOCS":
+	case m[1] == "DOCS", m[1] == "DATA", m[1] == "CONTENT":
 		return triage.TierDocs, ""
 	}
 	return "", fmt.Sprintf("%s printed an unknown tier %q; the built-in tier was used", repoScriptPath, m[1])
@@ -421,7 +424,7 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 	if !skipGate {
 		fields = append(fields,
 			toon.Field{Key: "run", Value: triageRunCommand(skip, opts.baseBranch)},
-			toon.Field{Key: "pre_run", Value: triage.PreRunAdvice(tier, change.ProductionLines)},
+			toon.Field{Key: "pre_run", Value: triage.PreRunAdviceFor(tier, *scriptTier, change.ProductionLines)},
 		)
 	}
 	fields = append(fields, triageBundlingField(res, env.d != nil))
