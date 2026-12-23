@@ -275,6 +275,10 @@ type GlobalConfig struct {
 	// cancelled. Zero (the default) means unlimited. Global-only: it admits
 	// this machine's daemon-wide execution, so no pushed branch may set it.
 	MaxConcurrentRuns int `yaml:"-"`
+	// ReservedSlots keeps slots of both MaxConcurrentRuns and TestSlots open
+	// for named repositories, keyed by normalized remote (RepositoryRemoteKey).
+	// Only positive counts are kept. Global-only, for the same reason.
+	ReservedSlots map[string]int `yaml:"-"`
 	// MaxBuildJobs caps the build and test workers each configured command and
 	// step agent may use, through the environment; 0 (the default) sets
 	// nothing. Global-only: it divides this machine's cores between runs.
@@ -371,6 +375,7 @@ type globalConfigRaw struct {
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
 	MaxConcurrentRuns         int                        `yaml:"max_concurrent_runs"`
+	ReservedSlots             map[string]int             `yaml:"reserved_slots"`
 	MaxBuildJobs              int                        `yaml:"max_build_jobs"`
 	MaxLoad1                  float64                    `yaml:"max_load1"`
 	MinAvailMemGiB            float64                    `yaml:"min_avail_mem_gib"`
@@ -1842,6 +1847,13 @@ agent_crash_retries: 0
 # until a running run finishes, fails, or is cancelled. 0 means unlimited.
 # max_concurrent_runs: 1
 
+# Optional slots kept open for named repositories, counted inside both
+# max_concurrent_runs and test_slots. Other repositories never take them, and
+# waiting work of a listed repository goes first when any other slot frees.
+# The counts together may not exceed either cap.
+# reserved_slots:
+#   git@github.com:acme/priority-app.git: 1
+
 # Optional cap on build and test workers for each configured command and step
 # agent, so concurrent runs share this machine's cores. A good value is cores
 # divided by test_slots. 0 leaves the environment unchanged.
@@ -3309,6 +3321,10 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 			return nil, fmt.Errorf("test_slots must be 0 (unlimited) or positive, got %d", *raw.TestSlots)
 		}
 		cfg.TestSlots = *raw.TestSlots
+	}
+	cfg.ReservedSlots, err = parseReservedSlots(raw.ReservedSlots, cfg.MaxConcurrentRuns, cfg.TestSlots)
+	if err != nil {
+		return nil, err
 	}
 	if raw.DaemonConnectTimeout != "" {
 		d, err := parsePositiveDuration("daemon_connect_timeout", raw.DaemonConnectTimeout)

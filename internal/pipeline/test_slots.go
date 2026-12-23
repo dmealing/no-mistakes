@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/testslots"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -22,7 +23,8 @@ func (e *Executor) SetTestSlotPool(pool *testslots.Pool) {
 // slot first (config test_slots), so only a bounded number of runs across all
 // repos do heavy test work at once. A run without a slot waits and never
 // fails for lack of one. With its slot held it then waits for the host: see
-// waitForTestHost.
+// waitForTestHost. The request carries the repository's remote, so slots
+// reserved for it (config reserved_slots) are honored.
 //
 // The step's own clocks must not count the wait: the returned wait duration
 // is how far the caller advances its phase clock, and agent invocation
@@ -37,8 +39,13 @@ func (e *Executor) executeWithTestSlot(step Step, sctx *StepContext, execute fun
 		outcome, err := execute()
 		return outcome, 0, err
 	}
-	lease, waited, err := e.testSlots.Acquire(sctx.Ctx, e.config.TestSlots, fmt.Sprintf("run %s (%s)", sctx.Run.ID, sctx.Run.Branch), func(state testslots.WaitState, changed bool) {
-		msg := fmt.Sprintf("queued for a test slot (test_slots=%d): %s", e.config.TestSlots, state.Describe())
+	remote := ""
+	if sctx.Repo != nil {
+		remote = config.RepositoryRemoteKey(sctx.Repo.UpstreamURL)
+	}
+	label := fmt.Sprintf("run %s (%s)", sctx.Run.ID, sctx.Run.Branch)
+	lease, waited, err := e.testSlots.Acquire(sctx.Ctx, e.config.TestSlots, label, remote, func(state testslots.WaitState, changed bool) {
+		msg := fmt.Sprintf("queued for a test slot (test_slots=%d): %s", state.Limit, state.Describe())
 		if changed {
 			sctx.Log(msg)
 			return

@@ -62,7 +62,7 @@ func (h *hostAdmissionManager) writeConfig(t *testing.T, content string) {
 }
 
 func (h *hostAdmissionManager) submit(id string, recovered *db.Run) {
-	h.admitRun(h.reserveAdmission(), queuedRun{runID: id, branch: id, recovered: recovered, cancel: func(error) {}, spawn: func() { h.started <- id }})
+	h.admitRun(h.reserveAdmission(""), queuedRun{runID: id, branch: id, recovered: recovered, cancel: func(error) {}, spawn: func() { h.started <- id }})
 }
 
 func (h *hostAdmissionManager) expectStarted(t *testing.T, id string) {
@@ -186,7 +186,7 @@ func TestHostAdmission_ShutdownStopsReChecking(t *testing.T) {
 	h.Shutdown()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.hostRetry != nil {
+	if h.queueRetry != nil {
 		t.Fatal("a re-check is still scheduled after shutdown")
 	}
 }

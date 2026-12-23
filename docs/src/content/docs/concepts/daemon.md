@@ -125,7 +125,9 @@ If you push to the same branch while a run is already active, the daemon:
 
 Runs on different branches can execute concurrently. See
 [`max_concurrent_runs`](/no-mistakes/reference/global-config/#max_concurrent_runs)
-for daemon-wide execution limits and queue behavior, and
+for daemon-wide execution limits and queue behavior,
+[`reserved_slots`](/no-mistakes/reference/global-config/#reserved_slots) to keep
+slots open for named repositories, and
 [`max_build_jobs`](/no-mistakes/reference/global-config/#max_build_jobs) to divide
 the machine's cores between the builds and tests of runs that execute together.
 
