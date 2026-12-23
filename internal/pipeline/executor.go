@@ -107,6 +107,9 @@ type Executor struct {
 	// testHost makes the Test step wait for host headroom and a shared slot;
 	// nil means it does neither. See SetTestHostGate.
 	testHost *TestHostGate
+	// maxBuildJobs returns the current max_build_jobs value; nil means the
+	// value in config. See SetMaxBuildJobs.
+	maxBuildJobs func() int
 
 	onEvent EventFunc
 
@@ -908,6 +911,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		Config:         e.config,
 		ForgeContext:   e.forge,
 		RunEnvironment: e.runEnv,
+		MaxBuildJobs:   e.maxBuildJobs,
 		DB:             e.db,
 		StepResultID:   gate.stepResult.ID,
 		Agent:          e.agent,
@@ -1535,7 +1539,9 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		// Default-by-construction invocation deadline so a step that calls
 		// Agent.Run directly cannot hang the run.
 		stepAgent = &timeoutAgent{inner: stepAgent, timeout: AgentTimeout(e.config), working: AgentWorkingTimeout(e.config)}
-		stepAgent = &gateStepBoundaryAgent{inner: stepAgent, phase: stepName}
+		stepAgent = &gateStepBoundaryAgent{inner: stepAgent, phase: stepName, env: func(env []string) []string {
+			return envWithBuildJobs(e.maxBuildJobs, e.config, env)
+		}}
 		stepAgent = &lifecycleAgent{inner: stepAgent, onLifecycle: onAgentLifecycle}
 		stepAgent = &perfRecordingAgent{
 			inner:    stepAgent,
@@ -1586,6 +1592,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		Config:               e.config,
 		ForgeContext:         e.forge,
 		RunEnvironment:       e.runEnv,
+		MaxBuildJobs:         e.maxBuildJobs,
 		DB:                   e.db,
 		StepResultID:         sr.ID,
 		UserIntent:           userIntent,
@@ -2538,15 +2545,21 @@ func roundInsertID(_ string, inserted *db.StepRound, err error) string {
 	return inserted.ID
 }
 
+// gateStepBoundaryAgent applies what every agent invocation of a step carries:
+// the prompt boundary and the build-parallelism environment.
 type gateStepBoundaryAgent struct {
 	inner agent.Agent
 	phase types.StepName
+	env   func([]string) []string // nil leaves opts.Env as the caller set it
 }
 
 func (a *gateStepBoundaryAgent) Name() string { return a.inner.Name() }
 
 func (a *gateStepBoundaryAgent) Run(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 	opts.Prompt = gateguidance.PromptBoundary(string(a.phase)) + opts.Prompt
+	if a.env != nil {
+		opts.Env = a.env(opts.Env)
+	}
 	return a.inner.Run(ctx, opts)
 }
 

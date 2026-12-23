@@ -179,10 +179,18 @@ func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string
 }
 
 func stepEnvironment(sctx *pipeline.StepContext) []string {
-	var env []string
-	if len(sctx.Env) > 0 {
-		env = mergeEnv(sctx.Env)
-	}
+	return stepEnvironmentWith(sctx, sctx.Env)
+}
+
+// commandEnvironment is stepEnvironment for a configured command, which also
+// runs under the current max_build_jobs cap. Call it once per command, so each
+// one sees the value in force when it starts.
+func commandEnvironment(sctx *pipeline.StepContext) []string {
+	return stepEnvironmentWith(sctx, sctx.EnvWithBuildJobs())
+}
+
+func stepEnvironmentWith(sctx *pipeline.StepContext, extra []string) []string {
+	env := mergeEnv(extra)
 	if !sctx.RunEnvironment.Empty() {
 		env = sctx.RunEnvironment.Apply(env)
 	}
@@ -357,7 +365,7 @@ var configuredCommandHeartbeatInterval = 4 * time.Minute
 func runStepShellCommand(sctx *pipeline.StepContext, cmdStr string) (string, int, error) {
 	stop := startConfiguredCommandHeartbeat(sctx, cmdStr, configuredCommandHeartbeatInterval)
 	defer stop()
-	return runShellCommandWithProcessEnv(sctx.Ctx, sctx.WorkDir, stepEnvironment(sctx), cmdStr)
+	return runShellCommandWithProcessEnv(sctx.Ctx, sctx.WorkDir, commandEnvironment(sctx), cmdStr)
 }
 
 // startConfiguredCommandHeartbeat periodically touches the step's activity row

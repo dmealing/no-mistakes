@@ -730,7 +730,7 @@ Fix rounds, review-answer/coverage continuations, conflict resolution, custom ga
 
 ### max_concurrent_runs
 
-Opt-in cap on how many pipeline runs execute at once on this machine. When the cap is reached, newly submitted runs wait in the queue in submission order with their run row pending, and start as running runs finish, fail, or are cancelled, instead of all starting at once and competing for host memory and CPU.
+Opt-in cap on how many pipeline runs execute at once on this machine. When the cap is reached, newly submitted runs wait in the queue with their run row pending, and start as running runs finish, fail, or are cancelled, instead of all starting at once and competing for host memory and CPU. Queue order is submission order unless [`reserved_slots`](#reserved_slots) puts a listed repository's runs first.
 
 |         |                        |
 | ------- | ---------------------- |
@@ -741,6 +741,64 @@ Opt-in cap on how many pipeline runs execute at once on this machine. When the c
 `0` or unset means unlimited. An admitted run holds its slot until its executor finishes, fails, or is cancelled, including while parked at an approval gate. Recovered parked runs use the same cap and wait for a slot before resuming. Cancelling a queued run removes it from the queue without starting or resuming it.
 
 Fresh queued runs do not survive a daemon restart and must be resubmitted. Recovered parked runs waiting for a slot remain recoverable across a clean shutdown. If the global configuration cannot be read, the daemon keeps the last successfully loaded cap. It is global-only: repository config cannot set it.
+
+Use [`reserved_slots`](#reserved_slots) to keep some of these slots open for named repositories.
+
+### reserved_slots
+
+Opt-in map from a repository's Git remote to a number of slots kept open for it. Each count applies to [`max_concurrent_runs`](#max_concurrent_runs) and, separately, to [`test_slots`](#test_slots). Reserved slots are part of those caps, not extra.
+
+|         |                                        |
+| ------- | -------------------------------------- |
+| Type    | map of remote URL to integer           |
+| Range   | `0` or greater; `0` reserves nothing   |
+| Default | empty (disabled)                       |
+
+```yaml
+max_concurrent_runs: 4
+test_slots: 2
+reserved_slots:
+  git@github.com:acme/priority-app.git: 1
+```
+
+Here other repositories use at most 3 run slots and 1 test slot between them, even while `acme/priority-app` is idle. When a slot frees, waiting runs and Test steps go in this order, each group in the order it started waiting:
+
+1. a listed repository that is using fewer slots than it has reserved
+2. a listed repository that is already using its reserved slots, if a slot that is not reserved is free
+3. every other repository, if a slot that is not reserved is free
+
+A listed repository can use more slots than it has reserved, so steady work from it can hold others back. Nothing already executing is stopped to make room, so a reservation added while the slots are full takes effect as they free. A run still being set up is not waiting yet and does not by itself hold back a lower group. While a run or Test step of a listed repository is waiting, one from an unlisted repository does not start.
+
+Remotes match as in [`repository_overrides`](#repository_overrides), against the repository's upstream remote: on GitHub, GitLab, and Bitbucket the SSH and HTTPS forms are the same repository, with or without `.git`. The configuration is rejected if a remote is invalid or listed twice, a count is negative, or the counts add up to more than either cap that is enabled. `test_slots` counts even when unset, with its default of `2`. A cap of `0` has nothing to reserve. If the counts add up to exactly a cap, repositories that are not listed never get one of its slots.
+
+Edits apply without a daemon restart, including to runs that are already waiting, within 30 seconds if no slot changes hands sooner. While any reservation is in force, an edit to `test_slots` also applies at once instead of from the next run. If the configuration cannot be read, the last successfully loaded reservations stay in force. It is global-only.
+
+### max_build_jobs
+
+Opt-in cap on how many workers build and test tools start, so runs that execute at the same time share this machine's cores instead of each tool using all of them.
+
+|         |                  |
+| ------- | ---------------- |
+| Type    | integer          |
+| Range   | `0` or greater   |
+| Default | `0` (disabled)   |
+
+A good starting value is the number of cores divided by [`test_slots`](#test_slots), or by [`max_concurrent_runs`](#max_concurrent_runs) when that is the tighter limit. When it is positive, every configured command (`commands.*`, machine-local additional checks, and repository gates) and every step agent starts with these variables, so commands an agent runs are capped too:
+
+| Variable | Value for `N` |
+| -------- | ------------- |
+| `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `RAYON_NUM_THREADS` | `N` |
+| `GOMAXPROCS` | `N` |
+| `CMAKE_BUILD_PARALLEL_LEVEL` | `N` |
+| `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` | `N` |
+| `ORG_GRADLE_WORKERS_MAX` | `N` |
+| `MAVEN_OPTS` | existing flags plus `-XX:ActiveProcessorCount=N` |
+| `GRADLE_OPTS` | existing flags plus `-Dorg.gradle.workers.max=N` and `-XX:ActiveProcessorCount=N` |
+| `NM_BUILD_JOBS` | `N`, for your own scripts, such as `make -j"${NM_BUILD_JOBS:-4}"` |
+
+These replace values from the daemon's own environment, except that a processor or worker flag already in `MAVEN_OPTS` or `GRADLE_OPTS` is kept. `MAKEFLAGS` is not set, because `-j` breaks makefiles that rely on undeclared ordering, and neither are `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`, because the JVM prints a notice to stderr for them. The cap is a default for tools that read these variables, not a hard limit: a command that passes its own worker count still uses it, and each process a command starts gets the full `N`.
+
+Edits apply without a daemon restart, to the next command or agent invocation of runs already executing. The `opencode` and `rovodev` agents run as one server per run, so they keep the value that was set when their server started. If the global configuration cannot be read, the daemon keeps the last successfully loaded value. It is global-only: repository config cannot set it.
 
 ### max_load1
 
@@ -967,7 +1025,7 @@ Caps how many runs may be executing their Test step at the same time across ever
 | Default | `2`                              |
 
 `0` disables the limit. A run that cannot get a slot waits and never fails for lack of one; its Test step shows `queued for a test slot` in `axi status` and the step log, with its place in the queue, how long it has waited, and each holder with how long it has held its slot. Time spent waiting does not count against the step's recorded duration, agent timeouts, or [`step_stall_timeout`](#step_stall_timeout): those clocks start when the slot is acquired.
-Runs that are waiting get a slot in the order they started waiting. A run holds a slot only while its Test step is executing: the slot is released when the step passes, fails, is aborted, or parks for a decision, so a run waiting on an approval holds none. Each fix round of the Test step takes a slot again, at the back of the queue, so a `fixing` Test step can show `queued for a test slot` too. Slots are held in the daemon's memory, so a daemon restart starts with every slot free.
+Runs that are waiting get a slot in the order they started waiting, except that [`reserved_slots`](#reserved_slots) can keep slots open for named repositories and put their runs first. A run holds a slot only while its Test step is executing: the slot is released when the step passes, fails, is aborted, or parks for a decision, so a run waiting on an approval holds none. Each fix round of the Test step takes a slot again, at the back of the queue, so a `fixing` Test step can show `queued for a test slot` too. Slots are held in the daemon's memory, so a daemon restart starts with every slot free.
 A same-run [`agent_crash_retries`](#agent_crash_retries) retry of the Test step stays inside the slot it already holds.
 It is separate from [`max_concurrent_runs`](#max_concurrent_runs), which admits whole runs and keeps a run's slot while it is parked at an approval gate; `test_slots` limits only the Test phase that is executing, so parked runs never hold back another run's tests.
 It is global-only.
@@ -1785,14 +1843,14 @@ Overrides are always declared, never silent: whenever a command runs under any o
 These settings are scoped to configured shell commands and their local checks, not agents, built-in Git operations, forge commands, or repository-declared extra gates.
 
 There is no per-command environment override.
-Toolchain paths (such as `PATH`) and parallelism settings (such as `GOMAXPROCS`) come from the operator's own environment, which the daemon captures at startup and passes to every configured command; [Environment the daemon sees](/no-mistakes/reference/environment/#environment-the-daemon-sees) owns where to set them.
+Toolchain paths (such as `PATH`) and parallelism settings (such as `GOMAXPROCS`) come from the operator's own environment, which the daemon captures at startup and passes to every configured command, with the parallelism settings replaced when [`max_build_jobs`](#max_build_jobs) is set; [Environment the daemon sees](/no-mistakes/reference/environment/#environment-the-daemon-sees) owns where to set them.
 
 `nice: 10` invokes the POSIX `nice -n 10` utility around the command shell, adding ten to its inherited niceness, not setting an absolute priority.
 Positive niceness is refused on Windows; set resource limits in the operator's own environment there.
 A missing `nice` utility fails the command rather than silently ignoring the request.
 
 Before executing an opted-in run, no-mistakes records the full resolved configuration in `<NM_HOME>/logs/<run-id>/command-config.ndjson`, including the unchanged team command strings, added checks, niceness, trusted-config SHA, and tool build.
-It also records the values configured commands inherit from the daemon's environment for `PATH`, `GOMAXPROCS`, `MAKEFLAGS`, `CARGO_BUILD_JOBS`, and `CMAKE_BUILD_PARALLEL_LEVEL`, omitting any that are unset; these values appear only in this file, never in step logs, agent prompts, findings, or the PR.
+It also records the values configured commands inherit from the daemon's environment for `PATH`, `GOMAXPROCS`, `MAKEFLAGS`, `CARGO_BUILD_JOBS`, and `CMAKE_BUILD_PARALLEL_LEVEL`, omitting any that are unset and before any [`max_build_jobs`](#max_build_jobs) cap is applied; these values appear only in this file, never in step logs, agent prompts, findings, or the PR.
 This record is independent of optional eval capture.
 Recovery appends a new snapshot of the configuration it resolves, including removal of a previously active local override.
 A snapshot write failure stops execution before checks run.
