@@ -726,7 +726,7 @@ Fix rounds, review-answer/coverage continuations, conflict resolution, custom ga
 
 ### max_concurrent_runs
 
-Opt-in cap on how many pipeline runs execute at once on this machine. When the cap is reached, newly submitted runs wait in the queue in submission order with their run row pending, and start as running runs finish, fail, or are cancelled, instead of all starting at once and competing for host memory and CPU.
+Opt-in cap on how many pipeline runs execute at once on this machine. When the cap is reached, newly submitted runs wait in the queue with their run row pending, and start as running runs finish, fail, or are cancelled, instead of all starting at once and competing for host memory and CPU. Queue order is submission order unless [`reserved_slots`](#reserved_slots) puts a listed repository's runs first.
 
 |         |                        |
 | ------- | ---------------------- |
