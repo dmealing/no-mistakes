@@ -672,3 +672,34 @@ func TestAxiTriageRunClassWithSiblingStillStops(t *testing.T) {
 		t.Fatalf("want run and pre_run fields for gate: run:\n%s", out)
 	}
 }
+
+// A change the repository's script calls non-code keeps the independent review
+// on a risk path but is never asked to be simplified, however large it is.
+func TestAxiTriageRiskPathContentGetsNoSimplification(t *testing.T) {
+	for _, printed := range []string{"DOCS", "TEST", "DATA", "CONTENT"} {
+		t.Run(printed, func(t *testing.T) {
+			triageRunFixture(t)
+			commitRepoTriageScript(t, "#!/usr/bin/env bash\necho 'TIER: "+printed+"'\n")
+			commitFile(t, "content/catalog.yaml", strings.Repeat("- entry\n", 400), "catalog")
+			commitFile(t, "deploy/catalog.yaml", "- entry\n", "publish catalog")
+
+			out := runAxiTriageForTest(t)
+			if got := tierIn(t, out); got != "RISK" {
+				t.Fatalf("tier = %s, want RISK:\n%s", got, out)
+			}
+			if got := reviewIn(t, out); !strings.HasPrefix(got, "strong") {
+				t.Fatalf("review = %s, want strong:\n%s", got, out)
+			}
+			var preRun string
+			for _, line := range strings.Split(out, "\n") {
+				if strings.HasPrefix(line, "pre_run:") {
+					preRun = line
+				}
+			}
+			if !strings.Contains(out, "gate: run") || !strings.Contains(preRun, "/code-review high") ||
+				!strings.Contains(preRun, "no simplify") || strings.Contains(preRun, "simplification") {
+				t.Fatalf("want gate: run and a review with no simplification pass:\n%s", out)
+			}
+		})
+	}
+}

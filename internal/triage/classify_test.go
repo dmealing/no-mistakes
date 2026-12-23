@@ -123,3 +123,20 @@ func TestRecordOverrideAppends(t *testing.T) {
 		t.Fatalf("override log = %q", data)
 	}
 }
+
+func TestPreRunAdviceForRepositoryContentOnARiskPath(t *testing.T) {
+	for _, scriptTier := range []Tier{TierDocs, TierTest} {
+		for _, lines := range []int{10, 816} {
+			got := PreRunAdviceFor(TierRisk, scriptTier, lines)
+			if !strings.Contains(got, "`/code-review high`") || !strings.Contains(got, "no simplify") || strings.Contains(got, "simplification") {
+				t.Errorf("PreRunAdviceFor(RISK, %s, %d) = %q, want the review and no simplification pass", scriptTier, lines, got)
+			}
+		}
+	}
+	for _, scriptTier := range []Tier{"", TierCode} {
+		got := PreRunAdviceFor(TierRisk, scriptTier, 816)
+		if !strings.Contains(got, "`/code-review high`") || !strings.Contains(got, "then a simplification pass") {
+			t.Errorf("PreRunAdviceFor(RISK, %q, 816) = %q, want the review then a simplification pass", scriptTier, got)
+		}
+	}
+}

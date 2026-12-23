@@ -172,6 +172,17 @@ func SkipFor(tier Tier) string {
 // PreRunAdvice is the review to do before the run. The run's own review is the
 // universal pass; anything before it is extra.
 func PreRunAdvice(tier Tier, productionLines int) string {
+	return PreRunAdviceFor(tier, "", productionLines)
+}
+
+// PreRunAdviceFor is PreRunAdvice with the tier the repository's own triage
+// script printed ("" when it printed none). A risk path lifts tier to RISK and
+// keeps the independent review, but a change the repository classified as DOCS
+// or TEST is authored content or data: it never gets a simplification pass.
+func PreRunAdviceFor(tier, scriptTier Tier, productionLines int) string {
+	if tier == TierRisk && (scriptTier == TierDocs || scriptTier == TierTest) {
+		return fmt.Sprintf("`/code-review high` (an independent opinion on a risk path); no simplify - repository classified change as %s", scriptTier)
+	}
 	small := productionLines <= SmallChangeLines
 	switch tier {
 	case TierDocs, TierTest:
