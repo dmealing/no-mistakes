@@ -738,6 +738,32 @@ Opt-in cap on how many pipeline runs execute at once on this machine. When the c
 
 Fresh queued runs do not survive a daemon restart and must be resubmitted. Recovered parked runs waiting for a slot remain recoverable across a clean shutdown. If the global configuration cannot be read, the daemon keeps the last successfully loaded cap. It is global-only: repository config cannot set it.
 
+### max_load1
+
+Opt-in load limit. While this machine's 1-minute load average is above it, the daemon starts no newly submitted run, and a run about to execute its Test step waits.
+
+|         |                  |
+| ------- | ---------------- |
+| Type    | number           |
+| Range   | `0` or greater   |
+| Default | `0` (disabled)   |
+
+A held-back run stays pending in submission order and is re-checked every 10 seconds; the daemon log records when a deferral starts and ends. A waiting Test step shows `queued for host headroom` in `axi status` and the step log, is re-checked every 5 seconds, and does not count the wait against its recorded duration, agent timeouts, or [`step_stall_timeout`](#step_stall_timeout). Each fix round of the Test step is checked again.
+
+Work that is already executing is never stopped, and a parked run recovered after a daemon restart resumes regardless, so its gate can be answered. The load average lags, so several pending runs can start together once it drops; use [`max_concurrent_runs`](#max_concurrent_runs) to bound that.
+
+Edits apply without a daemon restart, including to runs that are already waiting. Linux only: on other platforms, or if the metrics cannot be read, the check passes. It is global-only.
+
+### min_avail_mem_gib
+
+Opt-in memory floor in GiB. While Linux `MemAvailable` is below it, new runs and Test steps wait exactly as they do for [`max_load1`](#max_load1). Either limit can be set alone; when both are set, both must be met.
+
+|         |                  |
+| ------- | ---------------- |
+| Type    | number           |
+| Range   | `0` or greater   |
+| Default | `0` (disabled)   |
+
 ### agent_timeout
 
 Stall budget for one pipeline agent invocation that does not already have a more specific deadline.
@@ -927,6 +953,37 @@ Runs that are waiting get a slot in the order they started waiting. A run holds 
 A same-run [`agent_crash_retries`](#agent_crash_retries) retry of the Test step stays inside the slot it already holds.
 It is separate from [`max_concurrent_runs`](#max_concurrent_runs), which admits whole runs and keeps a run's slot while it is parked at an approval gate; `test_slots` limits only the Test phase that is executing, so parked runs never hold back another run's tests.
 It is global-only.
+
+### test_slot_lock_dir
+
+Opt-in directory of lock files that the Test step shares with other tools on this machine, so heavy test work started outside `no-mistakes` counts against the same limit.
+
+|         |                                        |
+| ------- | -------------------------------------- |
+| Type    | `string` (absolute, or starting `~/`)  |
+| Default | unset (disabled)                       |
+
+After it has its [`test_slots`](#test_slots) slot and the host has headroom ([`max_load1`](#max_load1), [`min_avail_mem_gib`](#min_avail_mem_gib)), the Test step takes an exclusive, non-blocking `flock(2)` on the first free file of `slot-1.lock` to `slot-N.lock`, where N is [`test_slot_lock_count`](#test_slot_lock_count). The directory and files are created when missing. If every slot is held, the step waits, shows `queued for a shared test slot`, and tries again every 5 seconds; the wait is not counted as step time. These slots have no queue order between tools.
+
+The slot is released when that execution of the step ends or parks, and by the kernel if the daemon dies. The lock alone says whether a slot is held; while it is held, the file describes the holder:
+
+```json
+{"slot":1,"pid":4242,"label":"no-mistakes/feature/login","cwd":"/path/to/run-worktree","cmd":"no-mistakes test","acquired_at":"2026-01-02T03:04:05Z"}
+```
+
+If a repository's own test command also takes a slot from this directory, it needs a second one while the Test step holds the first. Keep `test_slots` above `0` and below the slot count, or those commands can wait on each other forever.
+
+A directory or lock files that cannot be used fail the Test step with an error naming this setting. Edits apply without a daemon restart. It is global-only.
+
+### test_slot_lock_count
+
+How many slots [`test_slot_lock_dir`](#test_slot_lock_dir) has. Use the same number as the other tools that share the directory.
+
+|         |                                                |
+| ------- | ---------------------------------------------- |
+| Type    | integer                                        |
+| Range   | `0` or greater (`0` disables the shared slots) |
+| Default | `3` when `test_slot_lock_dir` is set           |
 
 ### daemon_connect_timeout
 

@@ -25,6 +25,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/forgecontext"
 	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/git"
+	"github.com/kunchenguid/no-mistakes/internal/hosthealth"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
@@ -71,8 +72,14 @@ type RunManager struct {
 	runQueue          []queuedRun
 	nextAdmission     uint64
 	maxConcurrentRuns int
-	wg                sync.WaitGroup // tracks background run goroutines
-	shuttingDown      atomic.Bool    // prevents new runs during shutdown
+	hostAdmission     config.HostAdmission
+	configErr         string            // last logged config load error; "" after a success
+	hostHealth        hosthealth.Reader // test seam
+	hostPollInterval  time.Duration     // test seam: re-check interval while deferring
+	hostDeferred      bool              // a queued run is being held back for host headroom
+	hostRetry         *time.Timer       // pending re-check; nil when none is scheduled
+	wg                sync.WaitGroup    // tracks background run goroutines
+	shuttingDown      atomic.Bool       // prevents new runs during shutdown
 
 	afterRetryProof func() // test seam: runs between HandleRetry's proof and the launch
 	db              *db.DB
@@ -146,15 +153,19 @@ func NewRunManager(database *db.DB, p *paths.Paths, stepFactory StepFactory) *Ru
 		paths:           p,
 		steps:           stepFactory,
 		testSlots:       testslots.NewPool(),
-		subscribers:     make(map[string][]*eventMailbox),
-		stateRevs:       make(map[string]int64),
-		completedRuns:   make(map[string]bool),
+
+		hostHealth:       hosthealth.Read,
+		hostPollInterval: defaultHostPollInterval,
+
+		subscribers:   make(map[string][]*eventMailbox),
+		stateRevs:     make(map[string]int64),
+		completedRuns: make(map[string]bool),
 	}
 }
 
 // newExecutor is the one place the daemon builds a run's executor, so every
 // run, new or recovered, gets the same CI monitor hooks and takes its Test
-// step slot from the shared pool.
+// step slot from the shared pool, behind the same host checks.
 func (m *RunManager) newExecutor(cfg *config.Config, ag agent.Agent, execSteps []pipeline.Step) *pipeline.Executor {
 	executor := pipeline.NewExecutor(m.db, m.paths, cfg, ag, execSteps, m.broadcast)
 	executor.SetCIObservationTransition(m.transitionCIObservation)
@@ -162,6 +173,7 @@ func (m *RunManager) newExecutor(cfg *config.Config, ag agent.Agent, execSteps [
 	executor.SetCIWake(m.ciWake)
 	executor.SetHandoffPending(m.handoffPending)
 	executor.SetTestSlotPool(m.testSlots)
+	executor.SetTestHostGate(&pipeline.TestHostGate{Settings: m.currentHostAdmission, Health: m.hostHealth})
 	return executor
 }
 
@@ -2552,6 +2564,10 @@ func (m *RunManager) Shutdown() {
 	var queued []queuedRun
 	queued = append(queued, m.runQueue...)
 	m.runQueue = nil
+	if m.hostRetry != nil {
+		m.hostRetry.Stop()
+		m.hostRetry = nil
+	}
 	m.mu.Unlock()
 	for _, qe := range queued {
 		m.shutdownQueuedRun(qe)

@@ -21,7 +21,8 @@ func (e *Executor) SetTestSlotPool(pool *testslots.Pool) {
 // (including any same-run agent crash retries). The Test step takes a test
 // slot first (config test_slots), so only a bounded number of runs across all
 // repos do heavy test work at once. A run without a slot waits and never
-// fails for lack of one.
+// fails for lack of one. With its slot held it then waits for the host: see
+// waitForTestHost.
 //
 // The step's own clocks must not count the wait: the returned wait duration
 // is how far the caller advances its phase clock, and agent invocation
@@ -53,6 +54,12 @@ func (e *Executor) executeWithTestSlot(step Step, sctx *StepContext, execute fun
 	if waited > 0 {
 		sctx.Log(fmt.Sprintf("acquired a test slot after waiting %s", waited.Truncate(time.Second)))
 	}
+	hostSlot, hostWaited, err := e.waitForTestHost(sctx)
+	waited += hostWaited
+	if err != nil {
+		return nil, waited, err
+	}
+	defer hostSlot.Release()
 	outcome, err := execute()
 	return outcome, waited, err
 }
