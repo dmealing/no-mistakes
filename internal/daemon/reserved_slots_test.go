@@ -80,21 +80,24 @@ func TestReservedSlots_KeptOpenAndPrioritized(t *testing.T) {
 func TestReservedSlots_SetupHoldsOnlyItsOwnPriority(t *testing.T) {
 	h := newHostAdmissionManager(t, "max_concurrent_runs: 3\n"+oneReserved)
 	slow := h.reserveAdmission(priorityRemote)
-	h.submitFor(priorityRemote, "p2", nil)
-	h.expectNoneStarted(t)
 	h.submitFor(otherRemote, "o1", nil)
 	h.expectStarted(t, "o1")
+	h.submitFor(priorityRemote, "p2", nil)
+	h.submitFor(otherRemote, "o2", nil)
+	h.expectNoneStarted(t)
 	h.fill(slow, priorityRemote, "p1", nil)
 	h.expectStarted(t, "p1")
 	h.expectStarted(t, "p2")
+	h.finish("o1")
+	h.expectStarted(t, "o2")
 
 	// An abandoned setup gives up its place.
 	abandoned := h.reserveAdmission(otherRemote)
-	h.submitFor(otherRemote, "o2", nil)
-	h.finish("o1")
+	h.submitFor(otherRemote, "o3", nil)
+	h.finish("o2")
 	h.expectNoneStarted(t)
 	h.releaseAdmission(abandoned)
-	h.expectStarted(t, "o2")
+	h.expectStarted(t, "o3")
 }
 
 func TestReservedSlots_RecoveredRunsCount(t *testing.T) {

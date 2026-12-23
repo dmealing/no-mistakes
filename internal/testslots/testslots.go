@@ -153,8 +153,8 @@ func (l *Lease) Release() {
 // waiter has been admitted, or ctx ends. It never fails for lack of a slot.
 // remote is the normalized remote of the caller's repository, which
 // reservations go by and may admit out of order; "" has none.
-// A limit <= 0, or a nil pool, means unlimited: it returns at once with a nil
-// Lease.
+// A nil pool, or a limit <= 0 while no reservations are in force, means
+// unlimited: it returns at once with a nil Lease.
 //
 // onWait, when non-nil, is called with the caller's WaitState when the wait
 // starts and whenever the holder set or its place in the queue changes
@@ -166,13 +166,20 @@ func (l *Lease) Release() {
 // without a slot reports its length too, so the caller never books queue
 // time as its own.
 func (p *Pool) Acquire(ctx context.Context, limit int, label, remote string, onWait func(WaitState, bool)) (*Lease, time.Duration, error) {
-	if p == nil || limit <= 0 {
+	if p == nil {
 		return nil, 0, nil
 	}
+	p.mu.Lock()
+	if limit <= 0 {
+		if _, reserved := p.reservationsLocked(); len(reserved) == 0 {
+			p.mu.Unlock()
+			return nil, 0, nil
+		}
+	}
 	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
 		return nil, 0, err
 	}
-	p.mu.Lock()
 	start := time.Now()
 	w := &waiter{limit: limit, label: label, remote: remote, wake: make(chan struct{}, 1)}
 	p.waiters = append(p.waiters, w)
@@ -282,7 +289,7 @@ func (p *Pool) nextLocked(limit int, reserved map[string]int) int {
 		return -1
 	}
 	if len(reserved) == 0 {
-		if len(p.holders) < p.waiters[0].limit {
+		if head := p.waiters[0].limit; head <= 0 || len(p.holders) < head {
 			return 0
 		}
 		return -1

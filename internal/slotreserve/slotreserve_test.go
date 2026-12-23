@@ -36,6 +36,9 @@ func TestNext(t *testing.T) {
 		{"setup does not hold another reservation", 4, 2, map[string]int{"p": 1, "q": 1}, nil, append([]Waiter{setup("p")}, ready("q")...), 1},
 		{"setup does not hold a lower priority", 4, 2, one, map[string]int{"p": 1}, append([]Waiter{setup("p")}, ready("a")...), 1},
 		{"setup holds its place among reserved repositories", 4, 2, map[string]int{"p": 1, "q": 1}, map[string]int{"p": 1, "q": 1}, append([]Waiter{setup("p")}, ready("q")...), -1},
+		{"others wait behind a ready reserved repository held by setup", 4, 3, map[string]int{"p": 1, "q": 1}, map[string]int{"p": 1, "q": 1, "a": 1}, append([]Waiter{setup("p")}, ready("q", "a")...), -1},
+		{"others wait behind a ready run held by its own setup", 4, 3, one, map[string]int{"p": 1}, append([]Waiter{setup("p")}, ready("p", "a")...), -1},
+		{"others wait while an open reservation is in setup", 4, 2, one, nil, append([]Waiter{setup("p")}, ready("p", "a")...), -1},
 		{"setup holds its place among the others", 4, 2, one, map[string]int{"p": 1}, append([]Waiter{setup("a")}, ready("b")...), -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

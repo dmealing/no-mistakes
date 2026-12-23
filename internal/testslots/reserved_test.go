@@ -152,6 +152,23 @@ func TestLiftedReservationAdmitsAWaiterWithoutARelease(t *testing.T) {
 	}
 }
 
+// A run that started while test_slots was unlimited must still stay out of a
+// reserved slot, and must get a slot once the reservation is gone.
+func TestRunWithoutALimitHonorsReservations(t *testing.T) {
+	p, r := reservedPool(1, map[string]int{"p": 1})
+	p.notifyInterval = 10 * time.Millisecond
+	_, got := wait(t, p, context.Background(), 0, "a1", "a")
+	r.set(0, nil)
+	select {
+	case a := <-got:
+		if a.err != nil || a.lease == nil {
+			t.Fatalf("lease %v, err %v", a.lease, a.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiter was not admitted after the reservation was lifted")
+	}
+}
+
 // A run that started under a smaller test_slots than the reservations now need
 // must not be shut out for good.
 func TestRunWithAnOlderLimitFollowsTheReservationsLimit(t *testing.T) {

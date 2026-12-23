@@ -763,7 +763,7 @@ Here other repositories use at most 3 run slots and 1 test slot between them, ev
 2. a listed repository that is already using its reserved slots, if a slot that is not reserved is free
 3. every other repository, if a slot that is not reserved is free
 
-A listed repository can use more slots than it has reserved, so steady work from it can hold others back. Nothing already executing is stopped to make room, so a reservation added while the slots are full takes effect as they free. A run still being set up is not waiting yet and does not hold back a lower group.
+A listed repository can use more slots than it has reserved, so steady work from it can hold others back. Nothing already executing is stopped to make room, so a reservation added while the slots are full takes effect as they free. A run still being set up is not waiting yet and does not by itself hold back a lower group. While a run or Test step of a listed repository is waiting, one from an unlisted repository does not start.
 
 Remotes match as in [`repository_overrides`](#repository_overrides), against the repository's upstream remote: on GitHub, GitLab, and Bitbucket the SSH and HTTPS forms are the same repository, with or without `.git`. The configuration is rejected if a remote is invalid or listed twice, a count is negative, or the counts add up to more than either cap that is enabled. `test_slots` counts even when unset, with its default of `2`. A cap of `0` has nothing to reserve. If the counts add up to exactly a cap, repositories that are not listed never get one of its slots.
 

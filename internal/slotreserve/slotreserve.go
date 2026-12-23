@@ -27,7 +27,8 @@ type Waiter struct {
 //
 // Within a priority the earliest waiter goes first. Reserved slots of
 // different repositories are independent, so an entry that is not ready holds
-// up only its own repository's reserved slot.
+// up only its own repository's reserved slot. A repository without a
+// reservation takes no slot while a ready waiter of one with it is queued.
 func Next(limit, held int, reserved, active map[string]int, queue []Waiter) int {
 	free := limit - held
 	if free <= 0 {
@@ -40,7 +41,9 @@ func Next(limit, held int, reserved, active map[string]int, queue []Waiter) int 
 	}
 	blocked := map[string]bool{}
 	firstReserved, firstOther := -1, -1
+	reservedReady := false
 	for i, w := range queue {
+		reservedReady = reservedReady || w.Ready && reserved[w.Remote] > 0
 		switch {
 		case open[w.Remote] > 0:
 			if w.Ready && !blocked[w.Remote] {
@@ -58,10 +61,12 @@ func Next(limit, held int, reserved, active map[string]int, queue []Waiter) int 
 	if free <= keptOpen {
 		return -1
 	}
-	for _, i := range []int{firstReserved, firstOther} {
-		if i >= 0 && queue[i].Ready {
-			return i
-		}
+	next := firstOther
+	if reservedReady {
+		next = firstReserved
+	}
+	if next >= 0 && queue[next].Ready {
+		return next
 	}
 	return -1
 }
