@@ -504,7 +504,7 @@ func runAxiRunWithLaunchProof(cmd *cobra.Command, autoYes bool, skipSteps []type
 		}
 		return emitError(cmd, 1, fmt.Sprintf("drive run: %v", err))
 	}
-	return renderDriveResult(cmd, run, ciReady, lead...)
+	return renderDriveResultWithRemote(cmd, run, ciReady, "", repoRemoteURL(env, run.RepoID), lead...)
 }
 
 // continueFailedRun asks the daemon to continue the branch's latest run
@@ -905,7 +905,7 @@ func triggerRun(ctx context.Context, env *axiEnv, branch string, skipSteps []typ
 	// No run appeared: the push was likely up-to-date. Refresh the caller's
 	// clean-head evidence because it may have changed while waiting above.
 	var rr ipc.RerunResult
-	params := rerunParams(env.repo.ID, branch, skipSteps, intent, baseBranch)
+	params := rerunParams(env.repo.ID, env.repo.UpstreamURL, branch, skipSteps, intent, baseBranch)
 	params.OmitIntent = omitIntent
 	params.PiProfile = profile
 	params.ClosingIssueRefs = closesIssues
@@ -973,7 +973,7 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 	}
 	var result ipc.StartFreshRunResult
 	if err := env.client.Call(ipc.MethodStartFreshRun, &ipc.StartFreshRunParams{
-		RepoID: env.repo.ID, Branch: branch, HeadSHA: headSHA, SkipSteps: config.LaunchSkipSteps(skipSteps),
+		RepoID: env.repo.ID, Branch: branch, HeadSHA: headSHA, SkipSteps: config.LaunchSkipStepsForRemote(env.repo.UpstreamURL, skipSteps),
 		Intent: intent, LaunchNonce: launchNonce, ValidationGeneration: validationGeneration, PRBaseBranch: baseBranch, OmitIntent: omitIntent, PiProfile: profile, VerificationPlanID: planID,
 		ClosingIssueRefs: closesIssues,
 	}, &result); err != nil {
@@ -1083,8 +1083,8 @@ func activeRunLookupParams(repoID, branch string) *ipc.GetActiveRunParams {
 	return &ipc.GetActiveRunParams{RepoID: repoID, Branch: branch}
 }
 
-func rerunParams(repoID, branch string, skipSteps []types.StepName, intent, baseBranch string) *ipc.RerunParams {
-	return &ipc.RerunParams{RepoID: repoID, Branch: branch, SkipSteps: config.LaunchSkipSteps(skipSteps), Intent: intent, PRBaseBranch: baseBranch}
+func rerunParams(repoID, remoteURL, branch string, skipSteps []types.StepName, intent, baseBranch string) *ipc.RerunParams {
+	return &ipc.RerunParams{RepoID: repoID, Branch: branch, SkipSteps: config.LaunchSkipStepsForRemote(remoteURL, skipSteps), Intent: intent, PRBaseBranch: baseBranch}
 }
 
 // conflictingActiveRunOmitIntent reports when --no-publish-intent would be
@@ -1461,13 +1461,17 @@ func respondDispositionFields(result ipc.RespondResult) []toon.Field {
 // fields, when given, open the document ahead of the run object, so a command
 // that did something before driving (axi answer) reports it in the same return.
 func renderDriveResult(cmd *cobra.Command, run *ipc.RunInfo, ciReady bool, lead ...toon.Field) error {
-	return renderDriveResultForRun(cmd, run, ciReady, "", lead...)
+	return renderDriveResultWithRemote(cmd, run, ciReady, "", "", lead...)
 }
 
 // renderDriveResultForRun is renderDriveResult for a call that selected its run
 // by id: the gate's follow-up commands carry that id.
 func renderDriveResultForRun(cmd *cobra.Command, run *ipc.RunInfo, ciReady bool, runID string, lead ...toon.Field) error {
-	rv := runViewFromIPC(run)
+	return renderDriveResultWithRemote(cmd, run, ciReady, runID, "", lead...)
+}
+
+func renderDriveResultWithRemote(cmd *cobra.Command, run *ipc.RunInfo, ciReady bool, runID, remoteURL string, lead ...toon.Field) error {
+	rv := runViewFromIPCForRemote(run, remoteURL)
 	fields := append(append([]toon.Field{}, lead...), runObjectField(rv))
 	cloneScopedNote := func(help []string) []string {
 		if runID == "" {
@@ -1998,7 +2002,7 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 		}
 		return emitError(cmd, 1, fmt.Sprintf("drive run: %v", err))
 	}
-	return renderDriveResultForRun(cmd, final, ciReady, ra.runID, lead...)
+	return renderDriveResultWithRemote(cmd, final, ciReady, ra.runID, repoRemoteURL(env, final.RepoID), lead...)
 }
 
 // gateIdentityFor returns the identity of step's current park in rv, defaulting

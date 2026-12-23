@@ -17,6 +17,11 @@ func normalizeRepositoryOverrides(raw RepositoryOverrides) (RepositoryOverrides,
 		if _, exists := overrides[key]; exists {
 			return nil, fmt.Errorf("invalid repository_overrides: duplicate remote after normalization")
 		}
+		ciMode, err := parseOptionalCIMode(override.CIMode)
+		if err != nil {
+			return nil, fmt.Errorf("invalid repository_overrides.%s.ci_mode: %w", key, err)
+		}
+		override.CIMode = string(ciMode)
 		if err := validateCommandOverrides(override.Commands); err != nil {
 			return nil, fmt.Errorf("invalid repository_overrides.%s.commands: %w", key, err)
 		}

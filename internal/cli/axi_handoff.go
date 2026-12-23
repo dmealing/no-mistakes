@@ -47,7 +47,7 @@ func newAxiHandoffCmd() *cobra.Command {
 				if final.Status != types.RunHandedOff {
 					return emitError(cmd, 1, fmt.Sprintf("handoff not recorded: run ended as %s; use axi status to inspect it", final.Status))
 				}
-				return renderDriveResult(cmd, final, false, toon.Field{Key: "handed_off", Value: true})
+				return renderDriveResultWithRemote(cmd, final, false, "", repoRemoteURL(env, final.RepoID), toon.Field{Key: "handed_off", Value: true})
 			})
 		},
 	}

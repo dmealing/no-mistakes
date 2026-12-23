@@ -154,6 +154,9 @@ func reinstallManagedServiceIfChanged(p *paths.Paths, beforeRestart func() error
 	if serviceManagerBypassed() {
 		return false, nil
 	}
+	if !serviceRootIsDefault(p) {
+		return false, nil
+	}
 	exe, err := serviceExecutablePath()
 	if err != nil {
 		return false, fmt.Errorf("resolve executable: %w", err)

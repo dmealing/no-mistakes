@@ -11,7 +11,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -74,9 +76,23 @@ func (m Model) rerunCmd(requestID uint64) tea.Cmd {
 	repoID := m.run.RepoID
 	branch := m.run.Branch
 	previousRunID := m.run.ID
+	remoteURL := ""
+	if m.syncService != nil && m.syncService.Repo != nil && m.syncService.Repo.ID == repoID {
+		remoteURL = m.syncService.Repo.UpstreamURL
+	}
 	return func() tea.Msg {
+		if remoteURL == "" && repoID != "" {
+			if p, err := paths.New(); err == nil {
+				if d, err := db.OpenReadOnly(p.DB()); err == nil {
+					if repo, err := d.GetRepo(repoID); err == nil && repo != nil {
+						remoteURL = repo.UpstreamURL
+					}
+					_ = d.Close()
+				}
+			}
+		}
 		var rerun ipc.RerunResult
-		if err := m.client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: repoID, Branch: branch, PreviousRunID: previousRunID, SkipSteps: config.LaunchSkipSteps(nil)}, &rerun); err != nil {
+		if err := m.client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: repoID, Branch: branch, PreviousRunID: previousRunID, SkipSteps: config.LaunchSkipStepsForRemote(remoteURL, nil)}, &rerun); err != nil {
 			return rerunErrMsg{err: err, requestID: requestID}
 		}
 		var result ipc.GetRunResult

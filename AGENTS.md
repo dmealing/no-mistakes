@@ -55,7 +55,7 @@ Safest local verification sequence after non-trivial changes:
 - The daemon's effective environment comes from the login-shell probe at startup, never from the service definition's bootstrap `PATH`; only a missing shell binary is waited for, and only at startup. The probe runs in its own session (Setsid); do not fold it into `ConfigureShellCommand` (Setpgid and Setsid cannot be combined). Owner: `daemon-runtime` skill.
 - Telemetry: read-only surfaces (`axi` home/status/logs, `status`, `runs`) emit no remote telemetry. Performance detail stays local; prompts, outputs, diffs, and raw command arguments are never stored (`TestAgentInvocations_PrivacySafeShape`), and run IDs, paths, and session identities are never sent remotely; a not-reported metric is stored as NULL, never a fabricated zero. Owner: `reference/environment.md`.
 - `no-mistakes update` reads only `channels.json` from the release-asset CDN, never `api.github.com`, and `release.yml` must call the channel publisher after `finalize`. Owner: `release-signing` skill.
-- Local fork build (branch `local-1.109`): a carried patch, not an upstream contribution. `ci_mode` (global-only, default `local`) skips the CI step on every run, `no-mistakes update` refuses, and the update banner is off (`internal/update/local_fork.go`); the Makefile stamps `VERSION` as `<upstream>-local.N`. Local mode is enforced twice: the daemon via `applyCIMode` at run creation and recovery (`internal/daemon/ci_mode.go`), and every run-launch IPC request via `config.LaunchSkipSteps`, so a new launch site must call `LaunchSkipSteps`. Upstream builds reject the `ci_mode` key.
+- Local fork build (branch `local-1.109`): a carried patch, not an upstream contribution. `ci_mode` (global default `local`, overridable per repository via `repository_overrides`; `reference/global-config.md` owns it) skips the CI step on every run it applies to, `no-mistakes update` refuses, and the update banner is off (`internal/update/local_fork.go`); the Makefile stamps `VERSION` as `<upstream>-local.N`. Local mode is enforced twice: the daemon via `applyCIMode` at run creation and recovery (`internal/daemon/ci_mode.go`), and every run-launch IPC request via `config.LaunchSkipSteps`, so a new launch site must call `LaunchSkipSteps`. Upstream builds reject the `ci_mode` key.
 - The mode also moves broad-regression ownership: `testRegressionScope` in `internal/pipeline/steps/test.go` resolves it from `sctx.Config.CIMode`. `github` keeps the upstream targeted wording (remote CI owns broad regression); `local` makes the evidence turn run the repository's complete suite unless the configured `commands.test` passed at the validated head (`withConfiguredSuiteResult`), so no prompt may claim remote CI will catch anything. Fix rounds stay focused in both modes. Regressions: `internal/pipeline/steps/test_regression_scope_test.go`.
 - Dead-run watchdog (local fork patch, `internal/daemon/watchdog.go`): while the daemon is alive it is the only actor on run liveness; deadness reasons carry `types.RunDeadReasonPrefix` and end in terminal `failed`. CI runs and parked `awaiting_agent` gates are exempt; `step_stall_timeout` (default 1h, keyword-disable) bounds a silent non-CI step; configured `commands.*` and a quiet agent waiting on a tool process it launched heartbeat step activity so a healthy long suite is never killed (`startConfiguredCommandHeartbeat`, `StepContext.startAgentChildHeartbeat`); rows inside `startRun` setup are shielded via `RunManager.settingUp`; `axi status` reports `liveness: ok|stalled|dead`. Orphan process reaping is upstream's `internal/procreap`. Regressions: `internal/daemon/watchdog_test.go`, `TestAxiStatusLiveness*`.
 - The retired `jev` config key stays a parse-only tombstone; do not repurpose it.
@@ -98,3 +98,25 @@ Keep this file for knowledge useful to almost every future agent session in this
 Do not repeat what the codebase already shows; point to the authoritative file or command instead.
 Prefer rewriting or pruning existing entries over appending new ones.
 When updating this file, preserve this bar for all agents and keep entries concise.
+
+## Disk I/O: keep throwaway data off the drives
+
+Test databases, sandboxes and temp files must not wear out the developer's drives.
+
+- **Throwaway data goes in RAM.** Put scratch files, mutation-testing sandboxes (Stryker
+  `tempDirName`) and test-only temp directories under `$DEV_SCRATCH` (fall back to the system temp
+  directory when it is unset). Delete what you create when the run ends.
+- **Test databases run on a capped tmpfs at the image's `VOLUME` path** (`postgres:18*`:
+  `/var/lib/postgresql`; `postgres:16/17` and `pgvector:*-pg17`: `/var/lib/postgresql/data`;
+  `mysql:8*`: `/var/lib/mysql`; check others with `docker image inspect -f '{{json .Config.Volumes}}'`),
+  `size=2g`, with Postgres durability off: `-c fsync=off -c synchronous_commit=off -c full_page_writes=off`.
+- **Every container you start, you remove.** Use `docker run --rm`, Testcontainers with Ryuk enabled,
+  or explicit teardown in a `finally`/`trap`. Never leave a hand-started database running after your
+  task. A database you mean to keep gets the label `dev.keep=true`.
+- **Generators and tools never rewrite a file whose bytes did not change**, write any manifest once per
+  run (not once per file), and verify drift in memory rather than by rendering everything to a temp
+  directory.
+- **Run the narrowest tests that prove the change** while iterating (one module, the affected test
+  classes); run the full suite once, before the PR.
+- **No background processes outlive the task.** Kill test watchers, dev servers and sandboxes you
+  started before you finish.

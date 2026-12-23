@@ -182,7 +182,7 @@ func runAxiAnswer(cmd *cobra.Command, aa answerArgs) error {
 				lead = append(lead, f)
 			}
 		}
-		return renderDriveResult(cmd, final, ciReady, lead...)
+		return renderDriveResultWithRemote(cmd, final, ciReady, "", repoRemoteURL(env, final.RepoID), lead...)
 	}
 	var help []string
 	switch {

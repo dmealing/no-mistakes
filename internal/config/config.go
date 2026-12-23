@@ -429,7 +429,9 @@ func SplitForgeProfileKey(key string) (host, owner string) {
 // Review, Document, and Test are additive guidance only: they are rendered
 // alongside the repository's trusted rules and can never replace or remove them.
 // ReviewAgents replaces the global review_agents entry for each role it names.
+// CIMode overrides the global ci_mode default for this repository only.
 type RepositoryOverride struct {
+	CIMode       string                     `yaml:"ci_mode"`
 	Commit       GlobalCommitRaw            `yaml:"commit"`
 	PR           RepositoryPRRaw            `yaml:"pr"`
 	Commands     map[string]CommandOverride `yaml:"commands"`
@@ -4618,6 +4620,13 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		pr.TitleFormat = *repo.PR.TitleFormat
 	}
 
+	ciMode := global.CIMode
+	if override != nil {
+		if m := CIMode(strings.TrimSpace(override.CIMode)); m == CIModeLocal || m == CIModeGitHub {
+			ciMode = m
+		}
+	}
+
 	cfg := &Config{
 		Agent:                     global.Agent,
 		Agents:                    copyAgents(global.Agents),
@@ -4631,7 +4640,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		QuotaProviders:            global.QuotaProviders,
 		ReviewAgents:              global.ReviewAgents,
 		CITimeout:                 global.CITimeout,
-		CIMode:                    global.CIMode,
+		CIMode:                    ciMode,
 		StepQuietWarning:          global.StepQuietWarning,
 		StepStallTimeout:          global.StepStallTimeout,
 		GatePolicy:                global.GatePolicy,

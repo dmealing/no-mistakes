@@ -170,13 +170,14 @@ func newDaemonNotifyPushCmd() *cobra.Command {
 			}
 			defer client.Close()
 
+			remoteURL := notifyPushRepoRemoteURL(p, gatePath)
 			var result ipc.PushReceivedResult
 			return client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
 				Gate:                   gatePath,
 				Ref:                    ref,
 				Old:                    oldSHA,
 				New:                    newSHA,
-				SkipSteps:              config.LaunchSkipSteps(skipSteps),
+				SkipSteps:              config.ConfiguredCIModeForFile(p.ConfigFile(), remoteURL).SkipSteps(skipSteps),
 				Intent:                 intent,
 				LaunchNonce:            launchNonce,
 				ValidationGeneration:   validationGeneration,
@@ -212,6 +213,26 @@ func normalizeNotifyGatePath(gate string) (string, error) {
 		return "", fmt.Errorf("resolve gate path: %w", err)
 	}
 	return filepath.Clean(abs), nil
+}
+
+func notifyPushRepoRemoteURL(p *paths.Paths, gatePath string) string {
+	if p == nil {
+		return ""
+	}
+	repoID := strings.TrimSuffix(filepath.Base(filepath.Clean(gatePath)), ".git")
+	if repoID == "" {
+		return ""
+	}
+	d, err := db.OpenReadOnly(p.DB())
+	if err != nil {
+		return ""
+	}
+	defer d.Close()
+	repo, err := d.GetRepo(repoID)
+	if err != nil || repo == nil {
+		return ""
+	}
+	return repo.UpstreamURL
 }
 
 func parseSkipPushOptions(options []string) ([]types.StepName, error) {

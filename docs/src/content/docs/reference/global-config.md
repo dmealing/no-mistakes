@@ -659,6 +659,8 @@ Whether the CI step monitors forge checks. This key exists only in the local for
 
 The mode also decides who owns broad regression in the [Test](/no-mistakes/reference/pipeline-steps/#test) step: `github` leaves it to remote CI, while `local` makes the Test step's evidence turn run the repository's complete regression suite itself unless the configured `commands.test` already passed at the head it validates.
 
+To override this machine-wide default for a specific repository (for example, `ci_mode: github` on an upstream repository whose forge CI runs, while keeping `ci_mode: local` everywhere else), set `ci_mode` under a matching [`repository_overrides`](#machine-local-ci-mode) entry. A repository's `.no-mistakes.yaml` cannot set `ci_mode`.
+
 The daemon enforces the mode when it creates or recovers a run, and launch clients also request the CI skip, so local mode holds even against a daemon started by an older build.
 Upstream builds reject this key as unknown, so set it only while this build runs both the CLI and the daemon.
 
@@ -1542,7 +1544,7 @@ rendering behavior and provider caveats. Invalid modes fail config loading.
 ### repository_overrides
 
 Machine-local settings scoped to one repository by remote host and full repository path.
-This lets one machine add checks, lower command scheduling priority, add review, documentation, and live-validation guidance, choose review-loop agents, or apply ticket conventions without adding settings to that repository.
+This lets one machine add checks, lower command scheduling priority, override `ci_mode`, add review, documentation, and live-validation guidance, choose review-loop agents, or apply ticket conventions without adding settings to that repository.
 Remote hosts are matched case-insensitively.
 HTTP, HTTPS, SSH, and Git-protocol URLs, plus scp-style remotes, are accepted; the transport scheme is not part of the match.
 A URL's scheme-default port (80, 443, 22, or 9418 for HTTP, HTTPS, SSH, or Git) matches an omitted port; non-default ports remain distinct.
@@ -1567,6 +1569,21 @@ A `commit.branch_replacement` must be paired with `commit.branch_pattern` in the
 Precedence for these formatting fields is explicit: `.no-mistakes.yaml` wins for every field it sets, then a matching machine-local override, then the plain global value, then the built-in default.
 As with the global replacement, a repository `commit.branch_pattern` replaces the matching machine-local pattern and clears its replacement.
 Repositories matching no block keep existing global and built-in behavior.
+
+#### Machine-local CI mode
+
+In the local fork build, a matching entry can override the machine-wide [`ci_mode`](#ci_mode) default for that one repository:
+
+```yaml
+ci_mode: local
+repository_overrides:
+  https://github.com/acme/widget.git:
+    ci_mode: github
+```
+
+`ci_mode` accepts `local` or `github`; omitting it (or leaving it empty) inherits the global `ci_mode`. Any other value fails config loading with an error naming `ci_mode` and the normalized repository key.
+The entry is matched against the registered repository's remote using the same normalization rules as other `repository_overrides` fields, and applies across the daemon, launch clients, status output, and the Test step's broad-regression scope.
+A repository's `.no-mistakes.yaml` cannot set `ci_mode`.
 
 #### Machine-local PR publication defaults
 
