@@ -43,7 +43,7 @@ func newStatusCmd() *cobra.Command {
 			}
 			fmt.Fprintf(w, "  %s  %s\n", sDim.Render("  gate:"), p.RepoDir(repo.ID))
 			ciText := "github (forge checks monitored)"
-			if config.ConfiguredCIMode().Local() {
+			if config.ConfiguredCIModeForRemote(repo.UpstreamURL).Local() {
 				ciText = config.LocalCISkipReason
 			}
 			fmt.Fprintf(w, "  %s  %s\n", sDim.Render("    ci:"), ciText)

@@ -91,3 +91,46 @@ func TestRunInGitHubCIModeRunsCIStep(t *testing.T) {
 		t.Fatalf("ci status = %s, want %s", ci.Status, types.StepStatusCompleted)
 	}
 }
+
+func TestRunHonorsPerRepoCIModeOverride(t *testing.T) {
+	t.Run("global local with github repository override runs CI", func(t *testing.T) {
+		// setupTestGitRepo registers UpstreamURL = "https://github.com/test/repo".
+		// Override with the SSH form to exercise remote normalization end-to-end.
+		executed, ci := startCIModeRun(t, "ci_mode: local\nrepository_overrides:\n  git@github.com:test/repo.git:\n    ci_mode: github\n")
+		if executed != 1 {
+			t.Fatalf("ci executed %d times, want 1", executed)
+		}
+		if ci.Status != types.StepStatusCompleted {
+			t.Fatalf("ci status = %s, want %s", ci.Status, types.StepStatusCompleted)
+		}
+		if ci.SkipReason != nil && *ci.SkipReason == config.LocalCISkipReason {
+			t.Fatalf("ci skip reason unexpectedly marked local CI: %q", *ci.SkipReason)
+		}
+	})
+
+	t.Run("global github with local repository override skips CI", func(t *testing.T) {
+		executed, ci := startCIModeRun(t, "ci_mode: github\nrepository_overrides:\n  https://github.com/test/repo.git:\n    ci_mode: local\n")
+		if executed != 0 {
+			t.Fatalf("ci executed %d times, want 0", executed)
+		}
+		if ci.Status != types.StepStatusSkipped {
+			t.Fatalf("ci status = %s, want %s", ci.Status, types.StepStatusSkipped)
+		}
+		if ci.SkipReason == nil || *ci.SkipReason != config.LocalCISkipReason {
+			t.Fatalf("ci skip reason = %v, want %q", ci.SkipReason, config.LocalCISkipReason)
+		}
+	})
+
+	t.Run("unrelated repository override keeps global local default", func(t *testing.T) {
+		executed, ci := startCIModeRun(t, "ci_mode: local\nrepository_overrides:\n  https://github.com/other/repo.git:\n    ci_mode: github\n")
+		if executed != 0 {
+			t.Fatalf("ci executed %d times, want 0", executed)
+		}
+		if ci.Status != types.StepStatusSkipped {
+			t.Fatalf("ci status = %s, want %s", ci.Status, types.StepStatusSkipped)
+		}
+		if ci.SkipReason == nil || *ci.SkipReason != config.LocalCISkipReason {
+			t.Fatalf("ci skip reason = %v, want %q", ci.SkipReason, config.LocalCISkipReason)
+		}
+	})
+}

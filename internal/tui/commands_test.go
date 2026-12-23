@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -13,7 +14,10 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/kunchenguid/no-mistakes/internal/branchsync"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -523,5 +527,76 @@ func TestModel_Update_IgnoresStaleRerunStartedMessage(t *testing.T) {
 	}
 	if cmd == nil {
 		t.Fatal("expected current rerun message to subscribe")
+	}
+}
+
+func TestModel_RerunCmdHonorsPerRepoCIModeOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("NM_HOME", home)
+	p := paths.WithRoot(home)
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	cfgYAML := "ci_mode: local\nrepository_overrides:\n  https://github.com/acme/upstream.git:\n    ci_mode: github\n"
+	if err := os.WriteFile(p.ConfigFile(), []byte(cfgYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.InsertRepoWithID("repo-001", t.TempDir(), "git@github.com:acme/upstream.git", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.InsertRepoWithID("repo-002", t.TempDir(), "https://github.com/acme/other.git", "main"); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Close()
+
+	sock := testSocketPath(t)
+	srv := startTestIPCServer(t, sock)
+	gotSkips := make(chan []types.StepName, 2)
+	srv.Handle(ipc.MethodRerun, func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+		var params ipc.RerunParams
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, err
+		}
+		gotSkips <- params.SkipSteps
+		return &ipc.RerunResult{RunID: "run-new"}, nil
+	})
+	srv.Handle(ipc.MethodGetRun, func(_ context.Context, _ json.RawMessage) (interface{}, error) {
+		r := testRun()
+		r.ID = "run-new"
+		return &ipc.GetRunResult{Run: r}, nil
+	})
+
+	client, err := ipc.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	// Via syncService: repo-001 overridden to github -> no ci skip.
+	run := testRun()
+	run.Status = types.RunFailed
+	m := NewModel(sock, client, run)
+	m.syncService = &branchsync.Service{Repo: &db.Repo{ID: "repo-001", UpstreamURL: "git@github.com:acme/upstream.git"}}
+	if msg := m.rerunCmd(1)(); msg == nil {
+		t.Fatal("expected rerun msg")
+	}
+	if skips := <-gotSkips; len(skips) != 0 {
+		t.Fatalf("github-overridden repo skips = %v, want empty", skips)
+	}
+
+	// Via DB fallback (syncService nil): repo-002 keeps global local -> [ci].
+	run2 := testRun()
+	run2.RepoID = "repo-002"
+	run2.Status = types.RunFailed
+	m2 := NewModel(sock, client, run2)
+	if msg := m2.rerunCmd(2)(); msg == nil {
+		t.Fatal("expected rerun msg")
+	}
+	if skips := <-gotSkips; !reflect.DeepEqual(skips, []types.StepName{types.StepCI}) {
+		t.Fatalf("default-local repo skips = %v, want [ci]", skips)
 	}
 }

@@ -302,3 +302,28 @@ func TestWithConfiguredSuiteResult(t *testing.T) {
 		})
 	}
 }
+
+func TestTestStep_PerRepoCIModeOverrideControlsRegressionScope(t *testing.T) {
+	t.Parallel()
+	global, err := config.LoadGlobalFromBytes([]byte(`
+ci_mode: local
+repository_overrides:
+  https://github.com/acme/upstream.git:
+    ci_mode: github
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	githubCfg := config.MergeForRemote(global, &config.RepoConfig{}, "git@github.com:acme/upstream.git")
+	_, evidencePrompt := testStepPromptsForCIMode(t, githubCfg.CIMode)
+	if !strings.Contains(evidencePrompt, "remote CI owns broad regression") {
+		t.Errorf("github-overridden repo should defer broad regression to remote CI:\n%s", evidencePrompt)
+	}
+
+	localCfg := config.MergeForRemote(global, &config.RepoConfig{}, "https://github.com/acme/local-only.git")
+	_, localEvidencePrompt := testStepPromptsForCIMode(t, localCfg.CIMode)
+	if !strings.Contains(localEvidencePrompt, "This step owns broad regression for this change") {
+		t.Errorf("unmatched repo should keep local broad-regression ownership:\n%s", localEvidencePrompt)
+	}
+}

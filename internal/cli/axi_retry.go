@@ -129,5 +129,5 @@ func runAxiRetry(cmd *cobra.Command, runID string, wait time.Duration) error {
 		return emitError(cmd, 1, fmt.Sprintf("follow the retried run %s: %v", result.RunID, err),
 			"The retry started; run `no-mistakes axi run` to reattach to it")
 	}
-	return renderDriveResult(cmd, final, ciReady, lead...)
+	return renderDriveResultWithRemote(cmd, final, ciReady, "", repoRemoteURL(env, final.RepoID), lead...)
 }

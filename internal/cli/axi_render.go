@@ -147,6 +147,10 @@ type runView struct {
 }
 
 func runViewFromIPC(r *ipc.RunInfo) runView {
+	return runViewFromIPCForRemote(r, "")
+}
+
+func runViewFromIPCForRemote(r *ipc.RunInfo, remoteURL string) runView {
 	rv := runView{
 		ID:                 r.ID,
 		Branch:             r.Branch,
@@ -198,7 +202,7 @@ func runViewFromIPC(r *ipc.RunInfo) runView {
 		}
 		rv.Steps = append(rv.Steps, sv)
 	}
-	rv.LocalCI = localCISkipped(rv.Steps)
+	rv.LocalCI = localCISkipped(rv.Steps, remoteURL)
 	return rv
 }
 
@@ -261,23 +265,45 @@ func runViewFromDB(r *db.Run, steps []*db.StepResult, database *db.DB) runView {
 		}
 		rv.Steps = append(rv.Steps, sv)
 	}
-	rv.LocalCI = localCISkipped(rv.Steps)
+	remoteURL := ""
+	if database != nil && r != nil && r.RepoID != "" {
+		if repo, err := database.GetRepo(r.RepoID); err == nil && repo != nil {
+			remoteURL = repo.UpstreamURL
+		}
+	}
+	rv.LocalCI = localCISkipped(rv.Steps, remoteURL)
 	return rv
 }
 
 // localCISkipped reports whether the CI step was skipped because CI is local.
 // A daemon that knows ci_mode records the reason; a daemon started before
 // ci_mode existed records none, so an unexplained CI skip is attributed to this
-// machine's configured mode (launch clients add the CI skip in local mode).
-func localCISkipped(steps []stepView) bool {
+// machine's configured mode for the repository (launch clients add the CI skip
+// in local mode).
+func localCISkipped(steps []stepView, remoteURL string) bool {
 	for _, s := range steps {
 		if s.Name != string(types.StepCI) || s.Status != string(types.StepStatusSkipped) {
 			continue
 		}
 		return s.SkipReason == config.LocalCISkipReason ||
-			(s.SkipReason == "" && config.ConfiguredCIMode().Local())
+			(s.SkipReason == "" && config.ConfiguredCIModeForRemote(remoteURL).Local())
 	}
 	return false
+}
+
+func repoRemoteURL(env *axiEnv, repoID string) string {
+	if env == nil {
+		return ""
+	}
+	if env.repo != nil && (repoID == "" || env.repo.ID == repoID) {
+		return env.repo.UpstreamURL
+	}
+	if env.d != nil && repoID != "" {
+		if repo, err := env.d.GetRepo(repoID); err == nil && repo != nil {
+			return repo.UpstreamURL
+		}
+	}
+	return ""
 }
 
 // awaitingStep returns the step currently blocking on a human decision, if any.
