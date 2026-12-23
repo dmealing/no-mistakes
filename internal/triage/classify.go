@@ -3,8 +3,8 @@
 // command and the pre-run review, and applies the fleet rules that decide
 // whether a NEW run may start at all: a hold on new runs (an install in
 // progress), a conflict with a branch already in validation, another branch of
-// the same project already in validation, a small change that has a sibling lane to
-// ride with, and a bundle of fixes over the bundle limit. It also says which
+// the same project already in validation, a held fix to fold in, and a bundle of
+// tasks over the project's bundle limits (config.Bundle). It also says which
 // first review the change gets (ReviewFor) and gives bundle-shape notes that
 // never stop a run.
 //
@@ -52,28 +52,20 @@ func (t Tier) rank() int {
 
 // A change's "production lines" are the lines of hand-written source: docs,
 // tests and fixtures, generated code, lockfiles and spec or registry JSON
-// never count (see generated.go). The size only decides which small fixes
-// pool together; a coherent change ships whole whatever it weighs.
+// never count (see generated.go). The size only decides which tasks may share a
+// branch; a coherent change ships whole whatever it weighs.
 
 // SmallChangeLines is the production-line size at or under which a change
-// counts as small: it gets no pre-run review, and it should ride with a
-// sibling lane rather than take a validation run of its own. It does not
-// decide the review class; StrongReviewLines does.
+// counts as small: it gets no pre-run review or simplification pass. It does
+// not decide the review class (StrongReviewLines does) or what fits a bundle
+// (config.Bundle does).
 const SmallChangeLines = 300
 
 // StrongReviewLines is the production-line size over which a CODE change gets
 // the strong first review (ReviewFor). It is kept apart from SmallChangeLines
 // on purpose: the strong review costs about three times the cheap one, and
-// tying it to the pooling size sent hundreds of routine changes to it.
+// tying it to the small-change size sent hundreds of routine changes to it.
 const StrongReviewLines = 2000
-
-// StrongBundleLines is the production-line size a strong-review bundle should
-// stay at or under: past it a bundle costs more than the work it pools saves.
-const StrongBundleLines = 600
-
-// MaxBundleLines is the bundle limit: fix bundles over it cost about 1.7 times
-// a single change that size and needed a third run three times as often.
-const MaxBundleLines = 1000
 
 // MaxOtherBranchesInValidation is how many OTHER branches of one project may be in
 // validation when a new one starts: 0 means strictly one branch per project in
@@ -215,8 +207,11 @@ type Change struct {
 	// whose lines are excluded still lands in RiskPaths (it keeps the strong
 	// review) but adds nothing here.
 	RiskLines int
+	// Tasks are the distinct task IDs the non-merge commits of base..head
+	// name, sorted (see tasks.go for the markers).
+	Tasks []string
 	// FixCommits counts the non-merge commits of base..head that isPoolFix
-	// reads as a separate fix: a bundle of fixes, not one feature.
+	// reads as a separate fix. It only matters when no commit names a task.
 	FixCommits int
 	// Dirs are the top-level directories of the counted production files
 	// (of every changed file when none counts); "." is the repository root.
@@ -224,7 +219,7 @@ type Change struct {
 	Tier Tier
 }
 
-// Small reports whether the change is small enough to ride with a sibling.
+// Small reports whether the change is small (SmallChangeLines).
 func (c Change) Small() bool { return c.ProductionLines <= SmallChangeLines }
 
 // ReadPatternFile reads one glob per line, skipping blanks and # comments. A
@@ -367,14 +362,10 @@ func DiffChange(ctx context.Context, dir, base, head string, risk []string) (Cha
 	if len(c.RiskPaths) > 0 {
 		c.Tier = TierRisk
 	}
-	log, _, err := gitOutput(ctx, dir, nil, "log", "--no-merges", "--format=%s", base+".."+head)
+	log, _, err := gitOutput(ctx, dir, nil, "log", "--no-merges", "--format="+taskLogFormat, base+".."+head)
 	if err != nil {
 		return c, err
 	}
-	for _, subject := range strings.Split(log, "\n") {
-		if isPoolFix(subject) {
-			c.FixCommits++
-		}
-	}
+	c.Tasks, c.FixCommits = parseTaskLog(log)
 	return c, nil
 }

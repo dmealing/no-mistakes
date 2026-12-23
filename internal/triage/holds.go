@@ -30,14 +30,16 @@ type BundleHold struct {
 	Repository string `json:"repository"`
 	// RepoID is the registration the hold was made from, when there is one;
 	// it locates a checkout for the merged-head check.
-	RepoID          string      `json:"repo_id,omitempty"`
-	Branch          string      `json:"branch"`
-	Head            string      `json:"head"`
-	ProductionLines int         `json:"production_lines"`
-	Dirs            []string    `json:"dirs"`
-	Review          ReviewClass `json:"review"`
-	At              string      `json:"at"`
-	Note            string      `json:"note,omitempty"`
+	RepoID          string `json:"repo_id,omitempty"`
+	Branch          string `json:"branch"`
+	Head            string `json:"head"`
+	ProductionLines int    `json:"production_lines"`
+	// Tasks are the task IDs the branch's commits name; none counts as one.
+	Tasks  []string    `json:"tasks,omitempty"`
+	Dirs   []string    `json:"dirs"`
+	Review ReviewClass `json:"review"`
+	At     string      `json:"at"`
+	Note   string      `json:"note,omitempty"`
 }
 
 // HeldAt is when the fix was held; the zero time when At does not parse.
@@ -55,10 +57,10 @@ func (h BundleHold) Age(now time.Time) time.Duration {
 	return now.Sub(at)
 }
 
-// Overdue reports whether the hold is older than max; a non-positive max
-// never makes a hold overdue.
+// Overdue reports whether the hold is older than max (bundle.max_wait). A max
+// of 0 disables waiting: every hold is overdue at once.
 func (h BundleHold) Overdue(now time.Time, max time.Duration) bool {
-	return max > 0 && h.Age(now) > max
+	return max <= 0 || h.Age(now) > max
 }
 
 // BundleHoldsPath returns the hold list under the no-mistakes home root.
@@ -211,21 +213,12 @@ func updateBundleHolds(root string, edit func([]BundleHold) []BundleHold) error 
 	return nil
 }
 
-// HoldLimit is the combined production-line size a bundle of review class
-// may reach: the cheap limit for cheap, the strong bundle size for strong.
-func HoldLimit(class ReviewClass) int {
-	if class == ReviewCheap {
-		return SmallChangeLines
-	}
-	return StrongBundleLines
-}
-
 // HoldFits reports whether held fix h fits a change of lines production lines
 // in directories dirs with review class class: a top-level directory in
-// common, the same review class, and their combined size inside that class's
-// limit.
-func HoldFits(h BundleHold, dirs []string, class ReviewClass, lines int) bool {
-	if h.Review != class || h.ProductionLines+lines > HoldLimit(class) {
+// common, the same review class, and a combined size of at most maxLines
+// (bundle.max_production_lines, the same for both classes).
+func HoldFits(h BundleHold, dirs []string, class ReviewClass, lines, maxLines int) bool {
+	if h.Review != class || h.ProductionLines+lines > maxLines {
 		return false
 	}
 	return sharesDir(h.Dirs, dirs)

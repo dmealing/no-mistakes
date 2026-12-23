@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
@@ -65,6 +66,7 @@ type rulesFixture struct {
 	p           *paths.Paths
 	d           *db.DB
 	mine, peer  *db.Repo
+	bundle      config.Bundle
 }
 
 func newRulesFixture(t *testing.T) *rulesFixture {
@@ -119,7 +121,7 @@ func (f *rulesFixture) check(t *testing.T, files map[string]string) Result {
 	head := commit(t, f.work, "mine", files)
 	return Check(context.Background(), Input{
 		Dir: f.work, Head: head, Branch: "mine", Base: f.base,
-		Paths: f.p, DB: f.d, Repo: f.mine, ProjectKey: ProjectKey(f.mine.UpstreamURL),
+		Paths: f.p, DB: f.d, Repo: f.mine, ProjectKey: ProjectKey(f.mine.UpstreamURL), Bundle: f.bundle,
 	})
 }
 
@@ -203,7 +205,9 @@ func TestCheck_StopsTheThirdBranchOfAProject(t *testing.T) {
 	}
 }
 
-func TestCheck_StopsASmallChangeWithASiblingInValidation(t *testing.T) {
+// A finished small change behind a sibling in validation waits for the lane
+// (third-branch) and is not told to look for company.
+func TestCheck_ASmallChangeWithASiblingOnlyWaitsForTheLane(t *testing.T) {
 	f := newRulesFixture(t)
 	f.lane(t, "lane-a", map[string]string{"a.go": "package x\n"})
 
@@ -212,9 +216,8 @@ func TestCheck_StopsASmallChangeWithASiblingInValidation(t *testing.T) {
 	if res.Change == nil || res.Change.ProductionLines != 20 {
 		t.Fatalf("change = %+v", res.Change)
 	}
-	wantStops := string(RuleThirdBranch) + "," + string(RuleSmallWithSibling)
-	if got := stopRules(res); got != wantStops {
-		t.Fatalf("stops = %q, want %s", got, wantStops)
+	if got := stopRules(res); got != string(RuleThirdBranch) {
+		t.Fatalf("stops = %q, want only %s", got, RuleThirdBranch)
 	}
 }
 

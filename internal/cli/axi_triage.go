@@ -26,7 +26,7 @@ const triageStopExitCode = 3
 
 func newAxiTriageCmd() *cobra.Command {
 	var base, baseBranch, head, gated, note string
-	var skipOnly, conflictsOnly, postMerge, offline, hold, release, holds bool
+	var skipOnly, conflictsOnly, postMerge, offline, hold, release, holds, bundleConfig bool
 	cmd := &cobra.Command{
 		Use:   "triage",
 		Short: "Pre-run check: classify the change and print one verdict (skip, go, or stop)",
@@ -41,8 +41,8 @@ func newAxiTriageCmd() *cobra.Command {
 			"and no dependency manifest or lockfile) or run, it prints the run command with\n" +
 			"the right --skip (--skip test,lint,document for gate: review, so run the local\n" +
 			"tests first), the pre-run review advice, and the bundling facts: how many\n" +
-			"other branches of this project are in validation now and whether this is a\n" +
-			"small change. It then applies the rules `axi run` also applies before starting\n" +
+			"other branches of this project are in validation now, whether this is a\n" +
+			"small change, and the tasks its commits name. It then applies the rules `axi run` also applies before starting\n" +
 			"a NEW run, printing verdict: go (exit 0) when clear or verdict: stop (exit 3)\n" +
 			"when any holds:\n" +
 			"  hold                      a fleet-wide hold on new runs is active\n" +
@@ -52,28 +52,36 @@ func newAxiTriageCmd() *cobra.Command {
 			"                            project that is in validation now\n" +
 			"  third-branch              another branch of this project is already\n" +
 			"                            in validation (strictly one branch per project)\n" +
-			"  small-change-with-sibling the change has 300 production lines or fewer\n" +
-			"                            while a sibling branch is in validation: ride\n" +
-			"                            with a sibling lane instead\n" +
-			"  bundle-over-limit         a pool of separate fixes (3+ commits whose subject\n" +
-			"                            starts with fix, not fixup!/squash!/amend! or a\n" +
-			"                            fix of review comments or feedback) over 1,000\n" +
-			"                            production lines; a coherent change is never\n" +
-			"                            stopped for its size\n" +
+			"  bundle-over-limit         a branch of 2+ tasks with more tasks than\n" +
+			"                            bundle.max_tasks (default 3) or more production\n" +
+			"                            lines than bundle.max_production_lines (default\n" +
+			"                            600); one task is never stopped for its size\n" +
 			"  held-sibling              a fix held with --hold fits this branch: a\n" +
 			"                            top-level directory in common, the same review\n" +
-			"                            class, and their combined size inside that\n" +
-			"                            class's limit (300 cheap, 600 strong): fold it in\n" +
+			"                            class, and their combined size and task count\n" +
+			"                            inside the bundle limits: fold it in\n" +
 			"`axi run --triage-override REASON` starts the run anyway over every stop\n" +
 			"except the hold, and records the reason in <NM_HOME>/" + triage.OverrideLogName + ".\n\n" +
 			"review: says which first review the change gets: cheap (2,000 production\n" +
 			"lines or fewer, no risk path; or a DOCS/TEST tier) or strong (CODE over\n" +
 			"that threshold, or any risk path), and the room left: up to the threshold\n" +
-			"for a cheap change, 600 for a strong bundle, never over 1,000. notes:\n" +
-			"(advice, never a stop) flags a pool of 2+ separate fixes whose minor part\n" +
-			"is on a risk path (risk-path-in-small-change). Sizes only decide\n" +
-			"which small fixes pool together: one coherent change ships whole, never\n" +
+			"for a cheap change, bundle.max_production_lines for a strong one. notes:\n" +
+			"(advice, never a stop) flags a pool of 2+ tasks or separate fixes whose\n" +
+			"minor part is on a risk path (risk-path-in-small-change). Sizes only decide\n" +
+			"which tasks share a branch: one coherent change ships whole, never\n" +
 			"split or trimmed to fit.\n\n" +
+			"Tasks: a commit names its task with a `Task: <id>` trailer, or in its\n" +
+			"subject as [<id>] (at the start, after the type prefix, or at the end; 4+\n" +
+			"characters with a digit or hyphen), feat(task:<id>): or feat(ABC-123):, or\n" +
+			"a final `Task: <id>`. Distinct ids are counted, not commits; an ordinary\n" +
+			"scope such as feat(parser): is no task. Unmarked commits belong to the\n" +
+			"marked ones; a branch with no marker is one change, except that 3+ separate\n" +
+			"commits whose subject starts with fix (not fixup!/squash!/amend! or a fix\n" +
+			"of review comments or feedback) are a pool for the line limit only.\n\n" +
+			"Bundle limits: the `bundle` block of the global config, overridden field by\n" +
+			"field by repository_overrides.<remote>.bundle. --bundle-config prints the\n" +
+			"resolved max_tasks, max_production_lines, max_wait and merging_deploys for\n" +
+			"this repository, with or without changes on the branch.\n\n" +
 			"gate: skip for a DOCS or TEST tier; review for CODE with a cheap review, 100\n" +
 			"production lines or fewer and no dependency manifest or lockfile (review only,\n" +
 			"with --skip test,lint,document; run the local tests first); run otherwise.\n" +
@@ -112,8 +120,8 @@ func newAxiTriageCmd() *cobra.Command {
 			"fold it in; it starts no run and touches no repository. --release removes it.\n" +
 			"A hold also drops out when its branch enters validation or its head is merged\n" +
 			"into the base. Every check on a branch of the project prints held: with the\n" +
-			"fixes waiting and the ones that fit; a hold older than bundle_hold_max\n" +
-			"(global config, default 4h) is marked hold overdue here and in axi status.\n" +
+			"fixes waiting and the ones that fit; a hold older than bundle.max_wait\n" +
+			"(default 2h) is marked hold overdue here and in axi status.\n" +
 			"--holds lists every hold on the machine with its age.\n\n" +
 			"--skip-only prints only the --skip value (plain text, for scripts).\n" +
 			"--conflicts runs only the conflict checks: exit 0 clean, 3 conflicts, 2\n" +
@@ -132,13 +140,13 @@ func newAxiTriageCmd() *cobra.Command {
 			}
 			opts := triageOptions{base: base, baseBranch: baseBranch, head: head, gated: gated, offline: offline}
 			modes := 0
-			for _, on := range []bool{skipOnly, conflictsOnly, postMerge, hold, release, holds} {
+			for _, on := range []bool{skipOnly, conflictsOnly, postMerge, hold, release, holds, bundleConfig} {
 				if on {
 					modes++
 				}
 			}
 			if modes > 1 {
-				return emitError(cmd, 2, "--skip-only, --conflicts, --post-merge, --hold, --release and --holds are separate modes: pass one")
+				return emitError(cmd, 2, "--skip-only, --conflicts, --post-merge, --hold, --release, --holds and --bundle-config are separate modes: pass one")
 			}
 			if note != "" && !hold {
 				return emitError(cmd, 2, "--note goes with --hold")
@@ -150,6 +158,8 @@ func newAxiTriageCmd() *cobra.Command {
 				return runAxiTriageRelease(cmd)
 			case holds:
 				return runAxiTriageHolds(cmd)
+			case bundleConfig:
+				return runAxiTriageBundleConfig(cmd)
 			case postMerge:
 				return runAxiTriagePostMerge(cmd, opts)
 			case conflictsOnly:
@@ -171,6 +181,7 @@ func newAxiTriageCmd() *cobra.Command {
 	cmd.Flags().StringVar(&note, "note", "", "with --hold: a note shown with the hold")
 	cmd.Flags().BoolVar(&release, "release", false, "remove the current branch from the hold list")
 	cmd.Flags().BoolVar(&holds, "holds", false, "list every hold on the machine with its age, overdue ones marked")
+	cmd.Flags().BoolVar(&bundleConfig, "bundle-config", false, "print only this repository's resolved bundle limits (needs no changes on the branch)")
 	return cmd
 }
 
@@ -189,15 +200,18 @@ type triageEnv struct {
 	repo   *db.Repo
 	branch string
 	key    string
-	// holdMax is the global bundle_hold_max.
-	holdMax time.Duration
+	// bundle is this repository's resolved bundle limits: the built-in ones
+	// when the global config cannot be read, with the reason in cfgErr.
+	bundle config.Bundle
+	cfgErr error
 }
 
 func openTriageEnv(ctx context.Context, root string) *triageEnv {
-	env := &triageEnv{root: root, holdMax: config.DefaultBundleHoldMax}
+	env := &triageEnv{root: root}
+	var cfg *config.GlobalConfig
 	if p, err := paths.New(); err == nil {
 		env.p = p
-		env.holdMax = bundleHoldMax(p)
+		cfg, env.cfgErr = config.LoadGlobal(p.ConfigFile())
 		if d, err := db.OpenReadOnly(p.DB()); err == nil {
 			env.d = d
 			if repo, err := findRepo(d); err == nil {
@@ -206,24 +220,54 @@ func openTriageEnv(ctx context.Context, root string) *triageEnv {
 		}
 	}
 	env.branch, _ = git.CurrentBranch(ctx, root)
-	if env.repo != nil {
-		env.key = triage.ProjectKey(env.repo.UpstreamURL)
-	}
-	if env.key == "" {
-		if remote, err := git.Run(ctx, root, "remote", "get-url", "origin"); err == nil {
-			env.key = triage.ProjectKey(remote)
-		}
-	}
+	remote := projectRemote(ctx, root, env.repo)
+	env.key = triage.ProjectKey(remote)
+	env.bundle = cfg.BundleForRemote(remote)
 	return env
 }
 
-// bundleHoldMax is the global bundle_hold_max, or its default when the
-// global config cannot be read.
-func bundleHoldMax(p *paths.Paths) time.Duration {
-	if cfg, err := config.LoadGlobal(p.ConfigFile()); err == nil {
-		return cfg.BundleHoldMax
+// projectRemote is the remote URL that names the checkout's project: the
+// registered upstream, or origin when none is registered.
+func projectRemote(ctx context.Context, root string, repo *db.Repo) string {
+	if repo != nil && triage.ProjectKey(repo.UpstreamURL) != "" {
+		return repo.UpstreamURL
 	}
-	return config.DefaultBundleHoldMax
+	remote, err := git.Run(ctx, root, "remote", "get-url", "origin")
+	if err != nil {
+		return ""
+	}
+	return remote
+}
+
+// triageBundleField is the resolved bundle limits, one key per config key.
+func triageBundleField(b config.Bundle) toon.Field {
+	return toon.Field{Key: "bundle", Value: toon.NewObject(
+		toon.Field{Key: "max_tasks", Value: b.MaxTasks},
+		toon.Field{Key: "max_production_lines", Value: b.MaxProductionLines},
+		toon.Field{Key: "max_wait", Value: b.MaxWait.String()},
+		toon.Field{Key: "merging_deploys", Value: b.MergingDeploys},
+	)}
+}
+
+// runAxiTriageBundleConfig prints the bundle limits in force for this
+// repository, for callers that group tasks before any change exists. Unlike
+// the check, it refuses an unreadable config instead of assuming defaults.
+func runAxiTriageBundleConfig(cmd *cobra.Command) error {
+	ctx := cmd.Context()
+	root, err := git.FindGitRoot(".")
+	if err != nil {
+		return emitError(cmd, 2, "not in a git repository")
+	}
+	env := openTriageEnv(ctx, root)
+	defer env.close()
+	if env.p == nil {
+		return emitError(cmd, 2, "cannot locate the no-mistakes home for the global config")
+	}
+	if env.cfgErr != nil {
+		return emitError(cmd, 2, fmt.Sprintf("read the global config: %v", env.cfgErr))
+	}
+	emitDoc(cmd, triageBundleField(env.bundle))
+	return nil
 }
 
 func (e *triageEnv) close() {
@@ -360,7 +404,7 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 	tierFor, scriptTier, scriptNote := triageTierFor(ctx, root, opts.base != "")
 	res := triage.Check(ctx, triage.Input{
 		Dir: root, Head: head, Branch: env.branch, Base: base, BaseRef: baseRef, TierFor: tierFor,
-		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: env.key,
+		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: env.key, Bundle: env.bundle,
 	})
 	if res.ChangeErr != nil {
 		return emitError(cmd, 2, fmt.Sprintf("classify the change: %v", res.ChangeErr))
@@ -371,7 +415,7 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 			return nil
 		}
 		fields := []toon.Field{{Key: "tier", Value: fmt.Sprintf("none: no committed changes vs %s - nothing to validate", shortSHA(base))}}
-		fields = append(fields, triageHeldFields(res, time.Now(), env.holdMax)...)
+		fields = append(fields, triageHeldFields(res, time.Now(), env.bundle)...)
 		emitDoc(cmd, fields...)
 		return nil
 	}
@@ -402,7 +446,7 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 		{Key: "branch", Value: env.branch},
 		{Key: "base", Value: fmt.Sprintf("%s (%s)", shortSHA(base), baseRef)},
 		{Key: "tier", Value: string(tier)},
-		{Key: "review", Value: triage.ReviewLine(tier, change)},
+		{Key: "review", Value: triage.ReviewLine(tier, change, env.bundle.MaxProductionLines)},
 		{Key: "gate", Value: gate},
 		{Key: "files", Value: len(change.Files)},
 		{Key: "production_files", Value: change.ProductionFiles},
@@ -427,8 +471,11 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 			toon.Field{Key: "pre_run", Value: triage.PreRunAdviceFor(tier, *scriptTier, change.ProductionLines)},
 		)
 	}
-	fields = append(fields, triageBundlingField(res, env.d != nil))
-	fields = append(fields, triageHeldFields(res, time.Now(), env.holdMax)...)
+	fields = append(fields, triageBundlingField(res, env.d != nil), triageBundleField(env.bundle))
+	if env.cfgErr != nil {
+		fields = append(fields, toon.Field{Key: "bundle_config", Value: fmt.Sprintf("built-in limits: the global config cannot be read: %v", env.cfgErr)})
+	}
+	fields = append(fields, triageHeldFields(res, time.Now(), env.bundle)...)
 	if res.Hold != nil {
 		fields = append(fields, toon.Field{Key: "hold", Value: res.Hold.String()})
 	}
@@ -463,7 +510,7 @@ func runAxiTriage(cmd *cobra.Command, opts triageOptions, skipOnly bool) error {
 			help = append(help, "Run the local tests first, because this run only reviews.")
 		}
 	}
-	help = append(help, triageHeldHelp(res, time.Now(), env.holdMax, skipGate)...)
+	help = append(help, triageHeldHelp(res, time.Now(), env.bundle.MaxWait, skipGate)...)
 	if len(help) > 0 {
 		fields = append(fields, toon.Field{Key: "help", Value: help})
 	}
@@ -526,6 +573,9 @@ func triageBundlingField(res triage.Result, haveDB bool) toon.Field {
 			size = "yes"
 		}
 		fields = append(fields, toon.Field{Key: "small_change", Value: fmt.Sprintf("%s: %d production lines (small is %d or fewer)", size, res.Change.ProductionLines, triage.SmallChangeLines)})
+		if len(res.Change.Tasks) > 0 {
+			fields = append(fields, toon.Field{Key: "tasks", Value: res.Change.Tasks})
+		}
 	}
 	return toon.Field{Key: "bundling", Value: toon.NewObject(fields...)}
 }
@@ -570,7 +620,7 @@ func triageStopHelp(res triage.Result) []string {
 		help = append(help, fmt.Sprintf("The hold cannot be overridden; start the run after %s is removed.", res.Hold.Path))
 	}
 	if res.Overridable() {
-		help = append(help, `To start anyway, state why: no-mistakes axi run --triage-override "<reason: an urgent fix, nothing to bundle with>" ... (the reason is recorded)`)
+		help = append(help, `To start anyway, state why: no-mistakes axi run --triage-override "<reason: an urgent fix for a broken main>" ... (the reason is recorded)`)
 	}
 	return help
 }
@@ -728,7 +778,7 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 		reason, _ = cmd.Flags().GetString(triageOverrideFlag)
 		if cmd.Flags().Changed(triageOverrideFlag) && strings.TrimSpace(reason) == "" {
 			return nil, emitError(cmd, 2, "--triage-override needs the reason the run must start anyway",
-				`For example --triage-override "urgent fix for a broken main" or "nothing to bundle with"`)
+				`For example --triage-override "urgent fix for a broken main"`)
 		}
 		reason = strings.TrimSpace(reason)
 	}
@@ -736,26 +786,20 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 	if err != nil {
 		root = "."
 	}
-	key := ""
-	if env.repo != nil {
-		key = triage.ProjectKey(env.repo.UpstreamURL)
-	}
-	if key == "" {
-		if remote, err := git.Run(ctx, root, "remote", "get-url", "origin"); err == nil {
-			key = triage.ProjectKey(remote)
-		}
-	}
+	remote := projectRemote(ctx, root, env.repo)
+	key := triage.ProjectKey(remote)
+	bundle := env.cfg.BundleForRemote(remote)
 	base, baseRef := triageBase(ctx, root, headSHA, "", baseBranch, env.repo)
 	tierFor, scriptTier, scriptNote := triageTierFor(ctx, root, false)
 	res := triage.Check(ctx, triage.Input{
 		Dir: root, Head: headSHA, Branch: branch, Base: base, BaseRef: baseRef, TierFor: tierFor,
-		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: key,
+		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: key, Bundle: bundle,
 	})
 	facts := []toon.Field{}
 	if res.Change != nil {
 		facts = append(facts,
 			toon.Field{Key: "tier", Value: string(res.Tier)},
-			toon.Field{Key: "review", Value: triage.ReviewLine(res.Tier, *res.Change)},
+			toon.Field{Key: "review", Value: triage.ReviewLine(res.Tier, *res.Change, bundle.MaxProductionLines)},
 		)
 		if *scriptTier != "" {
 			facts = append(facts, toon.Field{Key: "repo_script_tier", Value: string(*scriptTier)})
@@ -779,11 +823,7 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 		}
 		facts = append(facts, toon.Field{Key: "in_validation", Value: inValidation})
 	}
-	holdMax := config.DefaultBundleHoldMax
-	if env.cfg != nil {
-		holdMax = env.cfg.BundleHoldMax
-	}
-	facts = append(facts, triageHeldFields(res, time.Now(), holdMax)...)
+	facts = append(facts, triageHeldFields(res, time.Now(), bundle)...)
 	facts = append(facts, triageNotesFields(res)...)
 	gate := &newRunTriage{key: key, branch: branch, folded: res.Folded}
 	if len(res.Stops) > 0 {

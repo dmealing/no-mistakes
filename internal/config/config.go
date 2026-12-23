@@ -64,11 +64,6 @@ const (
 	// and its monitor deliberately deduplicates unchanged poll logs).
 	DefaultStepStallTimeout = time.Hour
 
-	// DefaultBundleHoldMax is how long a fix may stay on the hold list
-	// (`axi triage --hold`) before `axi triage` and `axi status` call it
-	// overdue.
-	DefaultBundleHoldMax = 4 * time.Hour
-
 	// DefaultTestSlots is how many runs may be executing their Test step at
 	// once across all repos on the host. 0 disables the limit.
 	DefaultTestSlots = 2
@@ -259,9 +254,10 @@ type GlobalConfig struct {
 	// axi status reports park_stale. 0 (the default) is off. Alert only: it
 	// never cancels, approves, or answers anything. Global-only.
 	ParkStaleWarning time.Duration `yaml:"-"`
-	// BundleHoldMax is the age past which a held fix is overdue; 0 never
-	// marks one overdue. Global-only: the hold list is machine-wide.
-	BundleHoldMax time.Duration `yaml:"-"`
+	// Bundle is the machine-wide limits on rolling small tasks into one pull
+	// request; BundleForRemote applies a repository's override. Never settable
+	// by a repository's own config.
+	Bundle Bundle `yaml:"-"`
 	// TestSlots caps how many runs may be executing their Test step at once
 	// across every repo on the host; 0 is unlimited. A parked Test step holds
 	// no slot. Global-only: it describes this machine's CPU budget, never
@@ -362,7 +358,8 @@ type globalConfigRaw struct {
 	StepStallTimeout          string                     `yaml:"step_stall_timeout"`
 	GatePolicy                string                     `yaml:"gate_policy"`
 	ParkStaleWarning          string                     `yaml:"park_stale_warning"`
-	BundleHoldMax             string                     `yaml:"bundle_hold_max"`
+	Bundle                    BundleRaw                  `yaml:"bundle"`
+	BundleHoldMax             any                        `yaml:"bundle_hold_max"` // retired: parsed so an old config still loads, never read (bundle.max_wait)
 	TestSlots                 *int                       `yaml:"test_slots"`
 	AgentTimeout              string                     `yaml:"agent_timeout"`
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
@@ -437,8 +434,10 @@ func SplitForgeProfileKey(key string) (host, owner string) {
 // alongside the repository's trusted rules and can never replace or remove them.
 // ReviewAgents replaces the global review_agents entry for each role it names.
 // CIMode overrides the global ci_mode default for this repository only.
+// Bundle overrides the global bundle limits field by field.
 type RepositoryOverride struct {
 	CIMode       string                     `yaml:"ci_mode"`
+	Bundle       BundleRaw                  `yaml:"bundle"`
 	Commit       GlobalCommitRaw            `yaml:"commit"`
 	PR           RepositoryPRRaw            `yaml:"pr"`
 	Commands     map[string]CommandOverride `yaml:"commands"`
@@ -1888,11 +1887,20 @@ step_stall_timeout: "1h"
 # or answers a gate. Unset, "off", or any non-positive duration disables it.
 # park_stale_warning: "30m"
 
-# A fix held with "no-mistakes axi triage --hold" (to ride with a later run of
-# the same project) is reported as "hold overdue" by axi triage and axi status
-# once it has been held this long. Set to "off" or any non-positive duration to
-# never mark a hold overdue.
-bundle_hold_max: "4h"
+# Limits on rolling small tasks into one pull request, enforced by
+# "no-mistakes axi triage". One task on its own is never limited by size.
+#   max_tasks:            most tasks in one branch; 1 disables grouping
+#   max_production_lines: most production lines in a branch with several tasks
+#   max_wait:             how long a fix held with "axi triage --hold" may wait
+#                         before it is overdue; "0s" means it may not wait
+#   merging_deploys:      merging deploys the project (reported to callers only)
+# A repository_overrides entry can set its own bundle block; fields it leaves
+# out inherit these.
+bundle:
+  max_tasks: 3
+  max_production_lines: 600
+  max_wait: "2h"
+  merging_deploys: false
 
 # Maximum number of runs executing their Test step at the same time, across
 # every repo on this machine. A run over the limit waits for a slot (its test
@@ -2900,7 +2908,7 @@ func DefaultGlobalConfig() *GlobalConfig {
 		StepQuietWarning:        DefaultStepQuietWarning,
 		StepStallTimeout:        DefaultStepStallTimeout,
 		GatePolicy:              GatePolicyPark,
-		BundleHoldMax:           DefaultBundleHoldMax,
+		Bundle:                  DefaultBundle(),
 		TestSlots:               DefaultTestSlots,
 		AgentTimeout:            DefaultAgentTimeout,
 		ReviewAgentTimeout:      DefaultReviewAgentTimeout,
@@ -3282,12 +3290,8 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		}
 		cfg.ParkStaleWarning = d
 	}
-	if raw.BundleHoldMax != "" {
-		d, err := parseDisableableDuration("bundle_hold_max", raw.BundleHoldMax)
-		if err != nil {
-			return nil, err
-		}
-		cfg.BundleHoldMax = d
+	if cfg.Bundle, err = raw.Bundle.resolve(cfg.Bundle); err != nil {
+		return nil, fmt.Errorf("invalid bundle: %w", err)
 	}
 	if raw.TestSlots != nil {
 		if *raw.TestSlots < 0 {
@@ -3497,7 +3501,7 @@ func parseCITimeout(value string) (time.Duration, error) {
 // off: the keywords "off"/"none"/"never"/"unlimited", or any non-positive
 // duration, resolve to 0; otherwise the value is parsed as a Go duration.
 // step_stall_timeout (0 disables the dead-run watchdog's inactivity kill) and
-// bundle_hold_max (0 never marks a hold overdue) share it.
+// park_stale_warning (0 turns the warning off) share it.
 func parseDisableableDuration(name, value string) (time.Duration, error) {
 	trimmed := strings.TrimSpace(value)
 	switch strings.ToLower(trimmed) {

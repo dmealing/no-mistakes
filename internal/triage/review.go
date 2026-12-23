@@ -66,8 +66,10 @@ func touchesDependencies(c Change) bool {
 }
 
 // ReviewLine is the `review:` value of a triage report: the class, why, and
-// how much room the change leaves before the next limit.
-func ReviewLine(tier Tier, c Change) string {
+// how much room the change leaves before the next limit: the strong-review
+// size for a cheap change, bundleLines (bundle.max_production_lines) for a
+// strong one.
+func ReviewLine(tier Tier, c Change, bundleLines int) string {
 	lines := c.ProductionLines
 	if ReviewFor(tier, c) == ReviewCheap {
 		if lines > StrongReviewLines {
@@ -80,14 +82,10 @@ func ReviewLine(tier Tier, c Change) string {
 		why = fmt.Sprintf("risk path %s (1 of %d); ", c.RiskPaths[0], len(c.RiskPaths))
 	}
 	size := GroupDigits(lines) + " production lines"
-	switch {
-	case lines > MaxBundleLines:
-		return fmt.Sprintf("strong - %s%s; over the %s-line bundle limit", why, size, GroupDigits(MaxBundleLines))
-	case lines > StrongBundleLines:
-		return fmt.Sprintf("strong - %s%s; past %s, room to %s", why, size, GroupDigits(StrongBundleLines), GroupDigits(MaxBundleLines))
-	default:
-		return fmt.Sprintf("strong - %s%s; room to %s", why, size, GroupDigits(StrongBundleLines))
+	if lines > bundleLines {
+		return fmt.Sprintf("strong - %s%s; over the %s-line bundle limit", why, size, GroupDigits(bundleLines))
 	}
+	return fmt.Sprintf("strong - %s%s; room to %s", why, size, GroupDigits(bundleLines))
 }
 
 // GroupDigits writes n with thousands separators: 1240 -> "1,240".

@@ -120,7 +120,7 @@ func TestDiffChange_ExcludedRiskPathKeepsStrongReviewWithoutCounting(t *testing.
 	if got := ReviewFor(c.Tier, c); got != ReviewStrong {
 		t.Fatalf("review = %s, want strong", got)
 	}
-	if got := ReviewLine(c.Tier, c); !strings.Contains(got, "4 production lines") {
+	if got := ReviewLine(c.Tier, c, 600); !strings.Contains(got, "4 production lines") {
 		t.Fatalf("review line %q should count 4 lines", got)
 	}
 }

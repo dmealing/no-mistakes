@@ -121,15 +121,16 @@ If it shows an active run on another branch, leave that run alone and start vali
 A NEW run first passes a pre-run check (` + "`no-mistakes axi triage`" + ` shows it, with the
 ` + "`--skip`" + ` that fits the change). ` + "`axi run`" + ` exits 3 with ` + "`verdict: stop`" + ` when new runs are
 on hold, the branch conflicts with another branch of the project in validation,
-another branch of the project is already in validation, a small change has a
-sibling branch in validation, a pool of 3+ separate fix commits is over 1,000
-production lines (generated code, fixtures, spec or registry JSON, lockfiles,
-tests and docs never count, and one coherent change is never stopped or split for its size),
+another branch of the project is already in validation, a branch of several
+tasks is over the project's ` + "`bundle`" + ` limits (default 3 tasks, 600
+production lines; ` + "`axi triage --bundle-config`" + ` prints them; generated code, fixtures, spec or registry JSON, lockfiles,
+tests and docs never count, and one coherent change is never stopped or split for its size;
+a ` + "`Task: <id>`" + ` commit trailer names a commit's task),
 or a held fix fits the branch (` + "`held-sibling`" + `: fold that branch in). To park a
 small fix for a later run of the project instead of running it alone, use
 ` + "`no-mistakes axi triage --hold`" + ` (starts no run; ` + "`--release`" + ` undoes it, and the hold drops
 out when the branch enters validation or merges); ` + "`held:`" + ` lists the fixes waiting,
-` + "`hold overdue`" + ` marks one held past ` + "`bundle_hold_max`" + ` (default 4h), and
+` + "`hold overdue`" + ` marks one held past ` + "`bundle.max_wait`" + ` (default 2h), and
 ` + "`axi triage --holds`" + ` lists every hold on the machine. Its ` + "`review:`" + ` line says which first review the change
 gets (cheap: 2,000 production lines or fewer, no risk path; strong otherwise)
 and the room left; its ` + "`notes:`" + ` are advice and never stop a run. Do not

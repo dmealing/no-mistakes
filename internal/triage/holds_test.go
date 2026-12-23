@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/config"
 )
 
 func TestBundleHolds_PutReplaceRelease(t *testing.T) {
@@ -67,20 +69,20 @@ func TestHoldFits(t *testing.T) {
 		lines int
 		want  bool
 	}{
-		{"same directory, class and room", []string{"pkg"}, ReviewCheap, 260, true},
-		{"over the cheap limit together", []string{"pkg"}, ReviewCheap, 261, false},
+		{"same directory, class and room", []string{"pkg"}, ReviewCheap, 560, true},
+		{"over the limit together", []string{"pkg"}, ReviewCheap, 561, false},
 		{"no directory in common", []string{"web"}, ReviewCheap, 10, false},
 		{"another review class", []string{"pkg"}, ReviewStrong, 10, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := HoldFits(held, tc.dirs, tc.class, tc.lines); got != tc.want {
+			if got := HoldFits(held, tc.dirs, tc.class, tc.lines, 600); got != tc.want {
 				t.Fatalf("HoldFits = %v, want %v", got, tc.want)
 			}
 		})
 	}
 	strong := BundleHold{ProductionLines: 400, Dirs: []string{"pkg"}, Review: ReviewStrong}
-	if !HoldFits(strong, []string{"pkg"}, ReviewStrong, 200) || HoldFits(strong, []string{"pkg"}, ReviewStrong, 201) {
-		t.Fatal("the strong class limit is not 600 combined production lines")
+	if !HoldFits(strong, []string{"pkg"}, ReviewStrong, 200, 600) || HoldFits(strong, []string{"pkg"}, ReviewStrong, 201, 600) {
+		t.Fatal("the strong class does not share the limit of 600 combined production lines")
 	}
 }
 
@@ -121,17 +123,17 @@ func TestCheck_StopsWhenAHeldFixFitsThisBranch(t *testing.T) {
 	}
 }
 
-// Two held fixes that each fit a 200-line cheap branch do not fit together
-// (200 + 90 + 90 = 380 is over the 300-line cheap limit): only the oldest is
+// Two held fixes that each fit a 450-line cheap branch do not fit together
+// (450 + 90 + 90 = 630 is over the 600-line limit): only the oldest is
 // named.
 func TestCheck_HeldFixesMustFitTogether(t *testing.T) {
 	f := newRulesFixture(t)
 	f.hold(t, "fm/b", 90, []string{"pkg"}, ReviewCheap, time.Now().Add(-time.Hour))
 	f.hold(t, "fm/a", 90, []string{"pkg"}, ReviewCheap, time.Now().Add(-2*time.Hour))
 
-	res := f.check(t, map[string]string{"pkg/fix.go": lines(200, "// fix")})
-	if res.Review != ReviewCheap || res.Change.ProductionLines != 200 {
-		t.Fatalf("change = %d lines, %s review; want 200 cheap", res.Change.ProductionLines, res.Review)
+	res := f.check(t, map[string]string{"pkg/fix.go": lines(450, "// fix")})
+	if res.Review != ReviewCheap || res.Change.ProductionLines != 450 {
+		t.Fatalf("change = %d lines, %s review; want 450 cheap", res.Change.ProductionLines, res.Review)
 	}
 	if len(res.Held) != 2 || len(res.Fitting) != 1 || res.Fitting[0].Branch != "fm/a" {
 		t.Fatalf("held = %+v, fitting = %+v; want only the oldest, fm/a, to fit", res.Held, res.Fitting)
@@ -172,11 +174,11 @@ func TestCheck_HeldFixMergedIntoThisBranchIsFolded(t *testing.T) {
 
 func TestCheck_HeldFixThatDoesNotFitIsListedButDoesNotStop(t *testing.T) {
 	f := newRulesFixture(t)
-	f.hold(t, "fm/a", 290, []string{"pkg"}, ReviewCheap, time.Now())
+	f.hold(t, "fm/a", 590, []string{"pkg"}, ReviewCheap, time.Now())
 
 	res := f.check(t, map[string]string{"pkg/fix.go": lines(20, "// fix")})
 	if len(res.Stops) != 0 {
-		t.Fatalf("stops = %q, want none: 290 + 20 is over the cheap limit", stopRules(res))
+		t.Fatalf("stops = %q, want none: 590 + 20 is over the limit", stopRules(res))
 	}
 	if len(res.Held) != 1 || len(res.Fitting) != 0 {
 		t.Fatalf("held = %+v, fitting = %+v", res.Held, res.Fitting)
@@ -226,31 +228,52 @@ func TestLiveBundleHolds_DropsHoldsThatEnteredValidationOrMerged(t *testing.T) {
 
 func TestBundleHold_OverdueSignal(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	h := BundleHold{Branch: "fm/a", ProductionLines: 40, Dirs: []string{"pkg"}, At: now.Add(-(4*time.Hour + 10*time.Minute)).Format(time.RFC3339)}
-	if !h.Overdue(now, 4*time.Hour) {
-		t.Fatal("a hold of 4h10m is not overdue at a 4h limit")
+	h := BundleHold{Branch: "fm/a", ProductionLines: 40, Dirs: []string{"pkg"}, At: now.Add(-(2*time.Hour + 10*time.Minute)).Format(time.RFC3339)}
+	if !h.Overdue(now, 2*time.Hour) {
+		t.Fatal("a hold of 2h10m is not overdue at a 2h limit")
 	}
-	if h.Overdue(now, 5*time.Hour) || h.Overdue(now, 0) {
-		t.Fatal("overdue under the limit, or with the limit off")
+	if h.Overdue(now, 3*time.Hour) {
+		t.Fatal("overdue under the limit")
 	}
-	if got, want := HeldSummary(h, now, 4*time.Hour), "fm/a (40 lines, pkg, 4h10m, hold overdue)"; got != want {
+	if fresh := (BundleHold{At: now.Format(time.RFC3339)}); !fresh.Overdue(now, 0) {
+		t.Fatal("max_wait 0 lets a hold wait")
+	}
+	if got, want := HeldSummary(h, now, 2*time.Hour), "fm/a (40 lines, pkg, 2h10m, hold overdue)"; got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
-	}
-	if got := HeldSummary(h, now, 0); strings.Contains(got, "overdue") {
-		t.Fatalf("summary with the limit off = %q", got)
 	}
 }
 
-func TestCheck_SmallChangeWithSiblingPointsAtTheHoldList(t *testing.T) {
-	f := newRulesFixture(t)
-	f.lane(t, "lane-a", map[string]string{"other.go": "package x\n"})
-
-	res := f.check(t, map[string]string{"small.go": lines(10, "// s")})
-	wantStops := string(RuleThirdBranch) + "," + string(RuleSmallWithSibling)
-	if got := stopRules(res); got != wantStops {
-		t.Fatalf("stops = %q, want %s", got, wantStops)
-	}
-	if !strings.HasSuffix(res.Stops[1].Detail, "hold it with `axi triage --hold`, or ride with the sibling") {
-		t.Fatalf("detail = %q", res.Stops[1].Detail)
+// The task limit counts this branch, its named tasks and every held fix
+// picked so far; the same task held on two branches counts once.
+func TestCheck_HeldFixesStayInsideTheTaskLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		maxTasks int
+		heldTask []string
+		want     int
+	}{
+		{"three tasks by default", 3, nil, 2},
+		{"a project limited to two", 2, nil, 1},
+		{"grouping disabled", 1, nil, 0},
+		{"held branches of one task", 2, []string{"t-9"}, 3},
+		{"a held bundle that is too large", 3, []string{"t-1", "t-2", "t-3"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRulesFixture(t)
+			for i, branch := range []string{"fm/a", "fm/b", "fm/c"} {
+				if _, err := PutBundleHold(f.p.Root(), BundleHold{
+					Repository: ProjectKey(fixtureUpstream), Branch: branch, Head: strings.Repeat("e", 40),
+					ProductionLines: 10, Dirs: []string{"pkg"}, Review: ReviewCheap, Tasks: tc.heldTask,
+					At: time.Now().Add(time.Duration(i-5) * time.Minute).UTC().Format(time.RFC3339),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.bundle = config.Bundle{MaxTasks: tc.maxTasks, MaxProductionLines: 600, MaxWait: time.Hour}
+			res := f.check(t, map[string]string{"pkg/fix.go": lines(20, "// fix")})
+			if len(res.Held) != 3 || len(res.Fitting) != tc.want {
+				t.Fatalf("held = %d, fitting = %+v; want %d fitting", len(res.Held), res.Fitting, tc.want)
+			}
+		})
 	}
 }
