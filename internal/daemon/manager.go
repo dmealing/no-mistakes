@@ -76,6 +76,7 @@ type RunManager struct {
 	nextAdmission     uint64
 	maxConcurrentRuns int
 	hostAdmission     config.HostAdmission
+	maxBuildJobs      int
 	configErr         string            // last logged config load error; "" after a success
 	hostHealth        hosthealth.Reader // test seam
 	hostPollInterval  time.Duration     // test seam: queue re-check interval
@@ -180,6 +181,7 @@ func (m *RunManager) newExecutor(cfg *config.Config, ag agent.Agent, execSteps [
 	executor.SetHandoffPending(m.handoffPending)
 	executor.SetTestSlotPool(m.testSlots)
 	executor.SetTestHostGate(&pipeline.TestHostGate{Settings: m.currentHostAdmission, Health: m.hostHealth})
+	executor.SetMaxBuildJobs(m.currentMaxBuildJobs)
 	return executor
 }
 

@@ -766,3 +766,21 @@ func TestAntigravityAgent_FailedTurnReportsTheConversationAgyServed(t *testing.T
 		t.Error("agy reported no usage; the result must not claim it did")
 	}
 }
+
+func TestAntigravityAgent_RunPassesStepEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "argv.jsonl")
+	bin := writeFakeAgyRecordingArgs(t, dir, []string{
+		`{"event": "result", "result": {"conversation_id": "conv-1", "status": "SUCCESS", "response": "done"}}`,
+	})
+
+	ca := &antigravityAgent{bin: bin}
+	// The fake writes its argv to the file this variable names, so the file
+	// exists only when RunOpts.Env reached the subprocess.
+	if _, err := ca.Run(context.Background(), RunOpts{Prompt: "do work", CWD: t.TempDir(), Env: []string{"AGY_TEST_ARGS_FILE=" + argsFile}}); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if _, err := os.Stat(argsFile); err != nil {
+		t.Fatalf("step environment did not reach agy: %v", err)
+	}
+}

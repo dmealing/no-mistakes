@@ -279,6 +279,10 @@ type GlobalConfig struct {
 	// for named repositories, keyed by normalized remote (RepositoryRemoteKey).
 	// Only positive counts are kept. Global-only, for the same reason.
 	ReservedSlots map[string]int `yaml:"-"`
+	// MaxBuildJobs caps the build and test workers each configured command and
+	// step agent may use, through the environment; 0 (the default) sets
+	// nothing. Global-only: it divides this machine's cores between runs.
+	MaxBuildJobs int `yaml:"-"`
 	// HostAdmission holds work back while this machine is busy. Global-only,
 	// for the same reason as MaxConcurrentRuns.
 	HostAdmission             `yaml:"-"`
@@ -372,6 +376,7 @@ type globalConfigRaw struct {
 	AgentCrashRetries         int                        `yaml:"agent_crash_retries"`
 	MaxConcurrentRuns         int                        `yaml:"max_concurrent_runs"`
 	ReservedSlots             map[string]int             `yaml:"reserved_slots"`
+	MaxBuildJobs              int                        `yaml:"max_build_jobs"`
 	MaxLoad1                  float64                    `yaml:"max_load1"`
 	MinAvailMemGiB            float64                    `yaml:"min_avail_mem_gib"`
 	TestSlotLockDir           string                     `yaml:"test_slot_lock_dir"`
@@ -1097,6 +1102,7 @@ type Config struct {
 	GatePolicy                GatePolicy
 	ParkStaleWarning          time.Duration
 	TestSlots                 int
+	MaxBuildJobs              int
 	AgentTimeout              time.Duration
 	AgentCrashRetries         int
 	AgentTimeoutsConfigured   bool
@@ -1847,6 +1853,11 @@ agent_crash_retries: 0
 # The counts together may not exceed either cap.
 # reserved_slots:
 #   git@github.com:acme/priority-app.git: 1
+
+# Optional cap on build and test workers for each configured command and step
+# agent, so concurrent runs share this machine's cores. A good value is cores
+# divided by test_slots. 0 leaves the environment unchanged.
+# max_build_jobs: 8
 
 # Optional headroom checks (Linux). While the 1-minute load average is above
 # max_load1, or available memory is below min_avail_mem_gib, new runs stay
@@ -3211,6 +3222,10 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		return nil, fmt.Errorf("max_concurrent_runs must be 0 or greater (0 means unlimited)")
 	}
 	cfg.MaxConcurrentRuns = raw.MaxConcurrentRuns
+	if raw.MaxBuildJobs < 0 {
+		return nil, fmt.Errorf("max_build_jobs must be 0 (disabled) or positive, got %d", raw.MaxBuildJobs)
+	}
+	cfg.MaxBuildJobs = raw.MaxBuildJobs
 	hostAdmission, err := parseHostAdmission(raw.MaxLoad1, raw.MinAvailMemGiB, raw.TestSlotLockDir, raw.TestSlotLockCount)
 	if err != nil {
 		return nil, err
@@ -4688,6 +4703,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		GatePolicy:                global.GatePolicy,
 		ParkStaleWarning:          global.ParkStaleWarning,
 		TestSlots:                 global.TestSlots,
+		MaxBuildJobs:              global.MaxBuildJobs,
 		AgentTimeout:              global.AgentTimeout,
 		AgentCrashRetries:         global.AgentCrashRetries,
 		AgentTimeoutsConfigured:   global.AgentTimeoutsConfigured,
