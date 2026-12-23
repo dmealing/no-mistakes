@@ -19,7 +19,7 @@ import (
 // triageHeldFields is the hold list as one check sees it: the other fixes of
 // the project waiting (`held:`), the ones that fit this branch, and this
 // branch's own hold.
-func triageHeldFields(res triage.Result, now time.Time, max time.Duration) []toon.Field {
+func triageHeldFields(res triage.Result, now time.Time, bundle config.Bundle) []toon.Field {
 	var fields []toon.Field
 	if res.HeldErr != nil {
 		return []toon.Field{{Key: "held", Value: "unknown: " + res.HeldErr.Error()}}
@@ -27,7 +27,7 @@ func triageHeldFields(res triage.Result, now time.Time, max time.Duration) []too
 	if len(res.Held) > 0 {
 		parts := make([]string, 0, len(res.Held))
 		for _, h := range res.Held {
-			parts = append(parts, triage.HeldSummary(h, now, max))
+			parts = append(parts, triage.HeldSummary(h, now, bundle.MaxWait))
 		}
 		fields = append(fields, toon.Field{Key: "held", Value: fmt.Sprintf("%d %s waiting - %s", len(res.Held), pluralWord(len(res.Held), "fix", "fixes"), strings.Join(parts, ", "))})
 	}
@@ -38,13 +38,13 @@ func triageHeldFields(res triage.Result, now time.Time, max time.Duration) []too
 			fits = append(fits, fmt.Sprintf("%s: %s in common, %s review, %s + %s = %s of %s production lines",
 				h.Branch, strings.Join(commonDirs(h.Dirs, res.Change.Dirs), " "), h.Review,
 				triage.GroupDigits(total), triage.GroupDigits(h.ProductionLines),
-				triage.GroupDigits(total+h.ProductionLines), triage.GroupDigits(triage.HoldLimit(h.Review))))
+				triage.GroupDigits(total+h.ProductionLines), triage.GroupDigits(bundle.MaxProductionLines)))
 			total += h.ProductionLines
 		}
 		fields = append(fields, toon.Field{Key: "held_fits", Value: fits})
 	}
 	if h := res.OwnHold; h != nil {
-		self := "this branch is held: " + triage.HeldSummary(*h, now, max)
+		self := "this branch is held: " + triage.HeldSummary(*h, now, bundle.MaxWait)
 		if h.Note != "" {
 			self += "; note: " + h.Note
 		}
@@ -67,7 +67,7 @@ func triageHeldHelp(res triage.Result, now time.Time, max time.Duration, skipGat
 		overdue = true
 	}
 	if overdue {
-		help = append(help, fmt.Sprintf("A hold is overdue (held over bundle_hold_max, %s): fold it into a run now, or run it alone; `no-mistakes axi triage --release` on its branch takes it off the list.", max))
+		help = append(help, fmt.Sprintf("A hold is overdue (held over bundle.max_wait, %s): fold it into a run now, or run it alone; `no-mistakes axi triage --release` on its branch takes it off the list.", max))
 	}
 	return help
 }
@@ -127,7 +127,7 @@ func runAxiTriageHold(cmd *cobra.Command, opts triageOptions, note string) error
 	tierFor, _, _ := triageTierFor(ctx, root, opts.base != "")
 	res := triage.Check(ctx, triage.Input{
 		Dir: root, Head: head, Branch: branch, Base: base, BaseRef: baseRef, TierFor: tierFor,
-		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: env.key,
+		Paths: env.p, DB: env.d, Repo: env.repo, ProjectKey: env.key, Bundle: env.bundle,
 	})
 	if res.ChangeErr != nil {
 		return emitError(cmd, 2, fmt.Sprintf("classify the change: %v", res.ChangeErr))
@@ -140,6 +140,7 @@ func runAxiTriageHold(cmd *cobra.Command, opts triageOptions, note string) error
 		Branch:          branch,
 		Head:            head,
 		ProductionLines: res.Change.ProductionLines,
+		Tasks:           res.Change.Tasks,
 		Dirs:            res.Change.Dirs,
 		Review:          res.Review,
 		Note:            strings.TrimSpace(note),
@@ -163,7 +164,7 @@ func runAxiTriageHold(cmd *cobra.Command, opts triageOptions, note string) error
 			toon.Field{Key: "held_for", Value: triage.FormatAge(h.Age(now))},
 		)},
 	}
-	fields = append(fields, triageHeldFields(res, now, env.holdMax)...)
+	fields = append(fields, triageHeldFields(res, now, env.bundle)...)
 	help := []string{
 		"Held: no run was started. A later `axi triage` or `axi run` on a branch of this project names this fix when it fits there.",
 		"The hold drops out when this branch enters validation or its head is merged; `no-mistakes axi triage --release` removes it sooner.",
@@ -208,6 +209,7 @@ type triageHoldRow struct {
 	Review     string `toon:"review"`
 	Dirs       string `toon:"dirs"`
 	Age        string `toon:"age"`
+	MaxWait    string `toon:"max_wait"`
 	State      string `toon:"state"`
 	Note       string `toon:"note"`
 }
@@ -228,37 +230,36 @@ func runAxiTriageHolds(cmd *cobra.Command) error {
 		defer d.Close()
 		repo, _ = findRepo(d)
 	}
-	max := bundleHoldMax(p)
+	cfg, err := config.LoadGlobal(p.ConfigFile())
+	if err != nil {
+		return emitError(cmd, 2, fmt.Sprintf("read the global config: %v", err))
+	}
+	bundles := projectBundles(cfg, d)
 	live, _, err := triage.LiveBundleHolds(ctx, checkoutHoldsOptions(ctx, triage.LiveHoldsOptions{Root: p.Root(), DB: d, Persist: true}, repo))
 	if err != nil {
 		return emitError(cmd, 1, fmt.Sprintf("read the hold list %s: %v", triage.BundleHoldsPath(p.Root()), err))
 	}
-	limit := "off"
-	if max > 0 {
-		limit = max.String()
-	}
 	if len(live) == 0 {
-		emitDoc(cmd, toon.Field{Key: "holds", Value: "none"}, toon.Field{Key: "bundle_hold_max", Value: limit})
+		emitDoc(cmd, toon.Field{Key: "holds", Value: "none"})
 		return nil
 	}
 	now := time.Now()
 	rows := make([]triageHoldRow, 0, len(live))
 	overdue := 0
 	for _, h := range live {
-		state := "held"
+		state, max := "held", bundles(h.Repository).MaxWait
 		if h.Overdue(now, max) {
 			state = "hold overdue"
 			overdue++
 		}
 		rows = append(rows, triageHoldRow{
 			Repository: h.Repository, Branch: h.Branch, Lines: h.ProductionLines, Review: string(h.Review),
-			Dirs: strings.Join(h.Dirs, " "), Age: triage.FormatAge(h.Age(now)), State: state, Note: h.Note,
+			Dirs: strings.Join(h.Dirs, " "), Age: triage.FormatAge(h.Age(now)), MaxWait: max.String(), State: state, Note: h.Note,
 		})
 	}
 	fields := []toon.Field{
 		{Key: "holds", Value: rows},
 		{Key: "overdue", Value: overdue},
-		{Key: "bundle_hold_max", Value: limit},
 	}
 	if overdue > 0 {
 		fields = append(fields, toon.Field{Key: "help", Value: []string{"An overdue hold is a fix nobody folded in: dispatch it into a run of its project, or run it alone."}})
@@ -267,26 +268,41 @@ func runAxiTriageHolds(cmd *cobra.Command) error {
 	return nil
 }
 
+// projectBundles resolves a project key to its bundle limits. A hold carries
+// only the key, so the override is found through the registered repository's
+// own remote, or the HTTPS spelling of the key when none is registered.
+func projectBundles(cfg *config.GlobalConfig, d *db.DB) func(key string) config.Bundle {
+	remotes := map[string]string{}
+	if d != nil {
+		if repos, err := d.GetRepos(); err == nil {
+			for _, r := range repos {
+				remotes[triage.ProjectKey(r.UpstreamURL)] = r.UpstreamURL
+			}
+		}
+	}
+	return func(key string) config.Bundle {
+		remote := remotes[key]
+		if remote == "" {
+			remote = "https://" + key
+		}
+		return cfg.BundleForRemote(remote)
+	}
+}
+
 // overdueHoldsField is `axi status`'s `hold_overdue:` line: this project's
-// holds older than bundle_hold_max. It only reads; nil when there are none.
+// holds older than bundle.max_wait. It only reads; nil when there are none.
 func overdueHoldsField(ctx context.Context, env *axiEnv) *toon.Field {
 	if env == nil || env.p == nil {
 		return nil
 	}
-	max := config.DefaultBundleHoldMax
-	if env.cfg != nil {
-		max = env.cfg.BundleHoldMax
-	}
-	if max <= 0 {
+	if env.repo == nil {
 		return nil
 	}
-	key := ""
-	if env.repo != nil {
-		key = triage.ProjectKey(env.repo.UpstreamURL)
-	}
+	key := triage.ProjectKey(env.repo.UpstreamURL)
 	if key == "" {
 		return nil
 	}
+	max := env.cfg.BundleForRemote(env.repo.UpstreamURL).MaxWait
 	live, _, err := triage.LiveBundleHolds(ctx, checkoutHoldsOptions(ctx, triage.LiveHoldsOptions{Root: env.p.Root(), DB: env.d}, env.repo))
 	if err != nil {
 		return nil

@@ -22,6 +22,9 @@ func normalizeRepositoryOverrides(raw RepositoryOverrides) (RepositoryOverrides,
 			return nil, fmt.Errorf("invalid repository_overrides.%s.ci_mode: %w", key, err)
 		}
 		override.CIMode = string(ciMode)
+		if _, err := override.Bundle.resolve(DefaultBundle()); err != nil {
+			return nil, fmt.Errorf("invalid repository_overrides.%s.bundle: %w", key, err)
+		}
 		if err := validateCommandOverrides(override.Commands); err != nil {
 			return nil, fmt.Errorf("invalid repository_overrides.%s.commands: %w", key, err)
 		}

@@ -89,7 +89,7 @@ func TestAxiTriageHoldReleaseAndHolds(t *testing.T) {
 	if err := runAxiTriageHolds(cmd); err != nil {
 		t.Fatalf("--holds: %v\n%s", err, out)
 	}
-	if !strings.Contains(out.String(), "feature/omit") || !strings.Contains(out.String(), "overdue: 0") || !strings.Contains(out.String(), "bundle_hold_max: 4h0m0s") {
+	if !strings.Contains(out.String(), "feature/omit") || !strings.Contains(out.String(), "overdue: 0") || !strings.Contains(out.String(), "2h0m0s") {
 		t.Fatalf("--holds output:\n%s", out)
 	}
 
@@ -194,11 +194,11 @@ func TestAxiRunStartsAndDropsAHeldFixFoldedIntoThisBranch(t *testing.T) {
 
 func TestAxiTriageAndStatusReportAnOverdueHold(t *testing.T) {
 	_, p := triageRunFixture(t)
-	holdSibling(t, p, "fm/stale", 20, []string{"web"}, 5*time.Hour)
+	holdSibling(t, p, "fm/stale", 20, []string{"web"}, 3*time.Hour)
 	commitLines(t, "a.go", 20, "fix: one thing")
 
 	out := runAxiTriageForTest(t)
-	if !strings.Contains(out, "fm/stale (20 lines, web, 5h00m, hold overdue)") || !strings.Contains(out, "A hold is overdue") || !strings.Contains(out, "gate: review") || !strings.Contains(out, "verdict: go") {
+	if !strings.Contains(out, "fm/stale (20 lines, web, 3h00m, hold overdue)") || !strings.Contains(out, "A hold is overdue") || !strings.Contains(out, "gate: review") || !strings.Contains(out, "verdict: go") {
 		t.Fatalf("axi triage does not report the overdue hold:\n%s", out)
 	}
 
@@ -214,9 +214,9 @@ func TestAxiTriageAndStatusReportAnOverdueHold(t *testing.T) {
 	if got, ok := field.Value.([]string); !ok || len(got) != 1 || !strings.Contains(got[0], "fm/stale") || !strings.Contains(got[0], "hold overdue") {
 		t.Fatalf("hold_overdue = %#v", field.Value)
 	}
-	env.cfg.BundleHoldMax = 0
+	env.cfg.Bundle.MaxWait = 4 * time.Hour
 	if field := overdueHoldsField(context.Background(), env); field != nil {
-		t.Fatalf("bundle_hold_max off still reports %+v", field)
+		t.Fatalf("a hold under max_wait is reported %+v", field)
 	}
 }
 
@@ -262,7 +262,7 @@ func TestHoldViewsDropAHeldHeadMergedIntoTheBase(t *testing.T) {
 	env := &axiEnv{
 		p:    p,
 		repo: &db.Repo{UpstreamURL: origin, WorkingPath: t.TempDir(), DefaultBranch: "main"},
-		cfg:  &config.GlobalConfig{BundleHoldMax: time.Nanosecond},
+		cfg:  &config.GlobalConfig{Bundle: config.Bundle{MaxTasks: 3, MaxProductionLines: 600, MaxWait: time.Nanosecond}},
 	}
 	if field := overdueHoldsField(context.Background(), env); field != nil {
 		t.Fatalf("axi status still reports the merged hold: %+v", field)

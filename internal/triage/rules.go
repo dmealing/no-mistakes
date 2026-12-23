@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 )
@@ -28,25 +29,26 @@ const (
 	// stays "third-branch" for compatibility with existing callers and
 	// triage-overrides.ndjson history).
 	RuleThirdBranch Rule = "third-branch"
-	// RuleSmallWithSibling: a small change while a sibling branch of the
-	// project is in validation - it should ride with a sibling lane.
-	RuleSmallWithSibling Rule = "small-change-with-sibling"
-	// RuleBundleOverLimit: a pool of separate fixes over MaxBundleLines
-	// production lines. A large coherent change (fewer fix commits) is never
-	// stopped for its size.
+	// RuleBundleOverLimit: a branch of several tasks with more tasks than
+	// bundle.max_tasks or more production lines than
+	// bundle.max_production_lines. A single task is never stopped for its size.
 	RuleBundleOverLimit Rule = "bundle-over-limit"
 	// RuleHeldSibling: a fix held with `axi triage --hold` fits this branch
 	// (a top-level directory in common, the same review class, and their
-	// combined size inside that class's limit): fold it into this run.
+	// combined size and task count inside the bundle limits): fold it into
+	// this run.
 	RuleHeldSibling Rule = "held-sibling"
 )
 
 // Bundle-shape thresholds. A note never stops a run; only bundle-over-limit
 // does.
 const (
-	// fixCommitsForNote and fixCommitsForStop are how many commits whose
-	// subject starts with "fix" make a change a bundle of fixes.
-	fixCommitsForNote = 2
+	// poolForNote is how many tasks (or separate fixes) make a pool the
+	// risk-path note speaks about.
+	poolForNote = 2
+	// fixCommitsForStop is how many separate fix commits make a branch that
+	// names no task a pool for the size limit. Subjects are only a guess at
+	// tasks, so they never count toward bundle.max_tasks.
 	fixCommitsForStop = 3
 )
 
@@ -82,7 +84,7 @@ type Input struct {
 	Head   string
 	Branch string
 	// Base is the commit or ref the change is measured from; empty leaves
-	// the change unclassified (and the small-change rule unapplied).
+	// the change unclassified (and the bundle rules unapplied).
 	Base string
 	// BaseRef is the ref the base branch is read from (origin/main); a
 	// held fix of this project whose head is already in it has merged.
@@ -98,7 +100,10 @@ type Input struct {
 	DB         *db.DB
 	Repo       *db.Repo
 	ProjectKey string
-	Now        time.Time
+	// Bundle is the project's resolved bundle limits; the zero value means
+	// the built-in ones.
+	Bundle config.Bundle
+	Now    time.Time
 }
 
 // Result is the full set of facts and the verdict.
@@ -117,11 +122,13 @@ type Result struct {
 	// (set when Change is).
 	Tier   Tier
 	Review ReviewClass
+	// Bundle is the limits the check applied.
+	Bundle config.Bundle
 	// Held are the other branches of this project held with
 	// `axi triage --hold`, oldest first; OwnHold is this branch's own hold;
 	// Fitting are the held fixes that fit this branch together, picked
 	// oldest first while this branch plus the fixes picked so far stay
-	// inside the class limit (HoldFits); Folded are the held fixes whose
+	// inside the bundle limits (HoldFits, max_tasks); Folded are the held fixes whose
 	// head is already in this branch, which drop out when its run starts.
 	Held    []BundleHold
 	OwnHold *BundleHold
@@ -157,7 +164,7 @@ func (r Result) StopRules() []string {
 // the run is never stopped on a fact that could not be read, except the hold,
 // which fails closed.
 func Check(ctx context.Context, in Input) Result {
-	var res Result
+	res := Result{Bundle: in.Bundle.OrDefault()}
 	now := in.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -204,10 +211,13 @@ func Check(ctx context.Context, in Input) Result {
 		}
 		if c := res.Change; c != nil && len(c.Files) > 0 {
 			total := c.ProductionLines
+			tasks := taskSet{}.with(me, c.Tasks)
 			for _, h := range res.Held {
-				if HoldFits(h, c.Dirs, res.Review, total) {
+				together := tasks.with(h.Branch, h.Tasks)
+				if len(together) <= res.Bundle.MaxTasks && HoldFits(h, c.Dirs, res.Review, total, res.Bundle.MaxProductionLines) {
 					res.Fitting = append(res.Fitting, h)
 					total += h.ProductionLines
+					tasks = together
 				}
 			}
 		}
@@ -244,11 +254,8 @@ func Evaluate(res Result) []Stop {
 		}
 		stops = append(stops, Stop{Rule: RuleThirdBranch, Detail: detail})
 	}
-	if res.Change != nil && res.Change.Small() && len(res.Lanes) > 0 {
-		stops = append(stops, Stop{Rule: RuleSmallWithSibling, Detail: fmt.Sprintf("small change (%d production lines, %d or fewer) while %s of this project is in validation: hold it with `axi triage --hold`, or ride with the sibling", res.Change.ProductionLines, SmallChangeLines, laneNames(res.Lanes))})
-	}
-	if c := res.Change; c != nil && c.ProductionLines > MaxBundleLines && c.FixCommits >= fixCommitsForStop {
-		stops = append(stops, Stop{Rule: RuleBundleOverLimit, Detail: fmt.Sprintf("pool of %d separate fixes, %s production lines: pools over %s cost 1.7 times a single change that size and 22%% needed a third run; move a fix to another bundle", c.FixCommits, GroupDigits(c.ProductionLines), GroupDigits(MaxBundleLines))})
+	if detail := bundleOverLimit(res.Change, res.Bundle.OrDefault()); detail != "" {
+		stops = append(stops, Stop{Rule: RuleBundleOverLimit, Detail: detail})
 	}
 	if len(res.Fitting) > 0 {
 		names := make([]string, 0, len(res.Fitting))
@@ -260,6 +267,40 @@ func Evaluate(res Result) []Stop {
 	return stops
 }
 
+// bundleOverLimit says which bundle limits a branch of several tasks is over;
+// "" when it is inside them or carries one task.
+func bundleOverLimit(c *Change, limits config.Bundle) string {
+	if c == nil {
+		return ""
+	}
+	n, noun := c.pool()
+	if n < 2 || len(c.Tasks) == 0 && n < fixCommitsForStop {
+		return ""
+	}
+	var over []string
+	if len(c.Tasks) > limits.MaxTasks {
+		over = append(over, fmt.Sprintf("over the limit of %d %s (bundle.max_tasks)", limits.MaxTasks, plural(limits.MaxTasks, "task")))
+	}
+	if c.ProductionLines > limits.MaxProductionLines {
+		over = append(over, fmt.Sprintf("over the limit of %s production %s (bundle.max_production_lines)", GroupDigits(limits.MaxProductionLines), plural(limits.MaxProductionLines, "line")))
+	}
+	if len(over) == 0 {
+		return ""
+	}
+	what, move := fmt.Sprintf("pool of %d %s", n, noun), "fix"
+	if len(c.Tasks) > 0 {
+		what, move = what+" ("+strings.Join(c.Tasks, ", ")+")", "task"
+	}
+	return fmt.Sprintf("%s, %s production %s: %s; move a %s to another bundle", what, GroupDigits(c.ProductionLines), plural(c.ProductionLines, "line"), strings.Join(over, " and "), move)
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
+}
+
 // Notes applies the bundle-shape advice to gathered facts. Notes never stop a
 // run.
 func Notes(res Result) []Note {
@@ -268,8 +309,8 @@ func Notes(res Result) []Note {
 		return nil
 	}
 	var notes []Note
-	if c.ProductionLines <= SmallChangeLines && len(c.RiskPaths) > 0 && 2*c.RiskLines < c.ProductionLines && c.FixCommits >= fixCommitsForNote {
-		notes = append(notes, Note{Rule: NoteRiskPathInSmallChange, Detail: fmt.Sprintf("%d lines on a risk path move all %d lines of this pool of %d separate fixes to the strong review: pool the risk-path fix with other strong-review work.", c.RiskLines, c.ProductionLines, c.FixCommits)})
+	if n, noun := c.pool(); c.ProductionLines <= SmallChangeLines && len(c.RiskPaths) > 0 && 2*c.RiskLines < c.ProductionLines && n >= poolForNote {
+		notes = append(notes, Note{Rule: NoteRiskPathInSmallChange, Detail: fmt.Sprintf("%d lines on a risk path move all %d lines of this pool of %d %s to the strong review: pool the risk-path part with other strong-review work.", c.RiskLines, c.ProductionLines, n, noun)})
 	}
 	return notes
 }

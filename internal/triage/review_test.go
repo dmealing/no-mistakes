@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/config"
 )
 
 func TestReviewLine(t *testing.T) {
@@ -22,15 +24,15 @@ func TestReviewLine(t *testing.T) {
 		{"cheap at the limit", TierCode, Change{ProductionLines: 2000}, ReviewCheap,
 			"cheap - 2,000 of 2,000 production lines, no risk path; room for 0 more"},
 		{"strong by size", TierCode, Change{ProductionLines: 2001}, ReviewStrong,
-			"strong - 2,001 production lines; over the 1,000-line bundle limit"},
+			"strong - 2,001 production lines; over the 600-line bundle limit"},
 		{"strong by risk path", TierRisk, Change{ProductionLines: 140, RiskPaths: []string{"db/migrations/001.sql", "auth.go", "deploy/app.yaml"}}, ReviewStrong,
 			"strong - risk path db/migrations/001.sql (1 of 3); 140 production lines; room to 600"},
 		{"a risk path under the threshold", TierRisk, Change{ProductionLines: 412, RiskPaths: []string{"auth.go"}}, ReviewStrong,
 			"strong - risk path auth.go (1 of 1); 412 production lines; room to 600"},
-		{"past the strong bundle", TierRisk, Change{ProductionLines: 700, RiskPaths: []string{"auth.go"}}, ReviewStrong,
-			"strong - risk path auth.go (1 of 1); 700 production lines; past 600, room to 1,000"},
+		{"at the bundle limit", TierRisk, Change{ProductionLines: 600, RiskPaths: []string{"auth.go"}}, ReviewStrong,
+			"strong - risk path auth.go (1 of 1); 600 production lines; room to 600"},
 		{"over the bundle limit", TierRisk, Change{ProductionLines: 1240, RiskPaths: []string{"auth.go"}}, ReviewStrong,
-			"strong - risk path auth.go (1 of 1); 1,240 production lines; over the 1,000-line bundle limit"},
+			"strong - risk path auth.go (1 of 1); 1,240 production lines; over the 600-line bundle limit"},
 		// The repository's script relaxed the tier: only CODE goes to the
 		// strong review by size.
 		{"relaxed tier stays cheap", TierTest, Change{ProductionLines: 2412}, ReviewCheap,
@@ -40,7 +42,7 @@ func TestReviewLine(t *testing.T) {
 			if got := ReviewFor(tc.tier, tc.c); got != tc.class {
 				t.Fatalf("ReviewFor = %s, want %s", got, tc.class)
 			}
-			if got := ReviewLine(tc.tier, tc.c); got != tc.want {
+			if got := ReviewLine(tc.tier, tc.c, 600); got != tc.want {
 				t.Fatalf("ReviewLine =\n  %q\nwant\n  %q", got, tc.want)
 			}
 		})
@@ -63,7 +65,9 @@ func TestNotes(t *testing.T) {
 		detail string
 	}{
 		{"risk path is the minor part of a small change", Change{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4, FixCommits: 2}, string(NoteRiskPathInSmallChange),
-			"4 lines on a risk path move all 120 lines of this pool of 2 separate fixes to the strong review: pool the risk-path fix with other strong-review work."},
+			"4 lines on a risk path move all 120 lines of this pool of 2 separate fixes to the strong review: pool the risk-path part with other strong-review work."},
+		{"a pool of named tasks", Change{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4, Tasks: []string{"t-1", "t-2"}}, string(NoteRiskPathInSmallChange), ""},
+		{"fix commits of one named task are no pool", Change{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4, Tasks: []string{"t-1"}, FixCommits: 3}, "", ""},
 		{"one coherent change with a small risk-path part gets no note", Change{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4, FixCommits: 1}, "", ""},
 		{"a feature with a small risk-path part gets no note", Change{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4}, "", ""},
 		{"risk path is the change", Change{ProductionLines: 120, RiskPaths: []string{"auth.go"}, RiskLines: 60}, "", ""},
@@ -92,17 +96,31 @@ func TestEvaluate_BundleOverLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		c    Change
-		stop bool
+		// limits is the resolved bundle; the zero value is the built-in one.
+		limits config.Bundle
+		want   string
 	}{
-		{"fix bundle over the limit", Change{ProductionLines: 1240, FixCommits: 3}, true},
-		{"large single feature", Change{ProductionLines: 1240, FixCommits: 2}, false},
-		{"fix bundle at the limit", Change{ProductionLines: 1000, FixCommits: 6}, false},
+		{"fix pool over the limit", Change{ProductionLines: 601, FixCommits: 3}, config.Bundle{},
+			"pool of 3 separate fixes, 601 production lines: over the limit of 600 production lines (bundle.max_production_lines); move a fix to another bundle"},
+		{"fix pool at the limit", Change{ProductionLines: 600, FixCommits: 6}, config.Bundle{}, ""},
+		{"large change with two fix commits", Change{ProductionLines: 1240, FixCommits: 2}, config.Bundle{}, ""},
+		{"large change of one named task", Change{ProductionLines: 5000, Tasks: []string{"t-1"}, FixCommits: 9}, config.Bundle{}, ""},
+		{"two tasks over the line limit", Change{ProductionLines: 601, Tasks: []string{"t-1", "t-2"}}, config.Bundle{},
+			"pool of 2 tasks (t-1, t-2), 601 production lines: over the limit of 600 production lines (bundle.max_production_lines); move a task to another bundle"},
+		{"three tasks inside both limits", Change{ProductionLines: 600, Tasks: []string{"t-1", "t-2", "t-3"}}, config.Bundle{}, ""},
+		{"a fourth task", Change{ProductionLines: 40, Tasks: []string{"t-1", "t-2", "t-3", "t-4"}}, config.Bundle{},
+			"pool of 4 tasks (t-1, t-2, t-3, t-4), 40 production lines: over the limit of 3 tasks (bundle.max_tasks); move a task to another bundle"},
+		{"over both limits", Change{ProductionLines: 101, Tasks: []string{"t-1", "t-2", "t-3"}}, config.Bundle{MaxTasks: 2, MaxProductionLines: 100},
+			"pool of 3 tasks (t-1, t-2, t-3), 101 production lines: over the limit of 2 tasks (bundle.max_tasks) and over the limit of 100 production lines (bundle.max_production_lines); move a task to another bundle"},
+		{"grouping disabled", Change{ProductionLines: 10, Tasks: []string{"t-1", "t-2"}}, config.Bundle{MaxTasks: 1, MaxProductionLines: 600},
+			"pool of 2 tasks (t-1, t-2), 10 production lines: over the limit of 1 task (bundle.max_tasks); move a task to another bundle"},
+		{"grouping disabled never counts guessed fixes", Change{ProductionLines: 10, FixCommits: 5}, config.Bundle{MaxTasks: 1, MaxProductionLines: 600}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.c
-			res := Result{Change: &c}
+			res := Result{Change: &c, Bundle: tc.limits}
 			res.Stops = Evaluate(res)
-			if !tc.stop {
+			if tc.want == "" {
 				if len(res.Stops) != 0 {
 					t.Fatalf("stops = %q, want none", stopRules(res))
 				}
@@ -111,9 +129,8 @@ func TestEvaluate_BundleOverLimit(t *testing.T) {
 			if got := stopRules(res); got != string(RuleBundleOverLimit) {
 				t.Fatalf("stops = %q, want only %s", got, RuleBundleOverLimit)
 			}
-			want := "pool of 3 separate fixes, 1,240 production lines: pools over 1,000 cost 1.7 times a single change that size and 22% needed a third run; move a fix to another bundle"
-			if res.Stops[0].Detail != want {
-				t.Fatalf("detail =\n  %q\nwant\n  %q", res.Stops[0].Detail, want)
+			if res.Stops[0].Detail != tc.want {
+				t.Fatalf("detail =\n  %q\nwant\n  %q", res.Stops[0].Detail, tc.want)
 			}
 			if !res.Overridable() {
 				t.Fatal("bundle-over-limit must be overridable with a reason")
@@ -146,11 +163,12 @@ func TestDiffChange_CountsRiskLinesAndFixCommits(t *testing.T) {
 }
 
 // No advice may tell anyone to split or trim one coherent change to fit a
-// size: the notes and the stop speak only about pools of separate fixes.
+// size: the notes and the stop speak only about pools of tasks or fixes.
 func TestAdviceNeverSuggestsSplittingOneChange(t *testing.T) {
 	for _, c := range []Change{
 		{ProductionLines: 120, RiskPaths: []string{"go.mod"}, RiskLines: 4, FixCommits: 2},
 		{ProductionLines: 1240, FixCommits: 3},
+		{ProductionLines: 1240, Tasks: []string{"t-1", "t-2", "t-3", "t-4"}},
 	} {
 		c := c
 		res := Result{Change: &c}
@@ -171,8 +189,8 @@ func TestAdviceNeverSuggestsSplittingOneChange(t *testing.T) {
 					t.Errorf("advice %q contains %q", text, bad)
 				}
 			}
-			if !strings.Contains(text, "separate fixes") {
-				t.Errorf("advice %q does not name a pool of separate fixes", text)
+			if !strings.Contains(text, "pool of ") {
+				t.Errorf("advice %q does not name a pool", text)
 			}
 		}
 	}
@@ -207,8 +225,8 @@ func TestDiffChange_OneChangeWithFollowUpCommitsIsNotAPool(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.ProductionLines <= MaxBundleLines {
-				t.Fatalf("production=%d, want over %d", c.ProductionLines, MaxBundleLines)
+			if c.ProductionLines <= config.DefaultBundleMaxProductionLines {
+				t.Fatalf("production=%d, want over %d", c.ProductionLines, config.DefaultBundleMaxProductionLines)
 			}
 			got := stopRules(Result{Stops: Evaluate(Result{Change: &c})})
 			if tc.stopped && got != string(RuleBundleOverLimit) {
@@ -295,23 +313,18 @@ func TestDiffChange_SmallDependencyBumpGetsTheCheapReview(t *testing.T) {
 	}
 }
 
-// The strong-review threshold is its own size: it never moves the
-// small-change size that pooling and the hold list read.
+// The strong-review threshold and the small-change size are fixed sizes of
+// their own: the bundle limits never move them.
 func TestStrongReviewLinesLeavesPoolingAlone(t *testing.T) {
 	if StrongReviewLines != 2000 || SmallChangeLines != 300 {
 		t.Fatalf("sizes moved: strong=%d small=%d", StrongReviewLines, SmallChangeLines)
 	}
-	if HoldLimit(ReviewCheap) != SmallChangeLines {
-		t.Fatalf("cheap hold limit = %d, want %d", HoldLimit(ReviewCheap), SmallChangeLines)
-	}
-	// A cheap 400-line change is still not small, so it takes its own run.
 	if (Change{ProductionLines: 400}).Small() {
 		t.Fatal("a 400-line change counts as small")
 	}
 	small := Change{ProductionLines: 120, Files: []string{"a.go"}}
 	res := Result{Change: &small, Lanes: []Lane{{Branch: "sibling"}}}
-	wantStops := string(RuleThirdBranch) + "," + string(RuleSmallWithSibling)
-	if got := stopRules(Result{Stops: Evaluate(res)}); got != wantStops {
-		t.Fatalf("stops = %q, want %s", got, wantStops)
+	if got := stopRules(Result{Stops: Evaluate(res)}); got != string(RuleThirdBranch) {
+		t.Fatalf("stops = %q, want only %s", got, RuleThirdBranch)
 	}
 }

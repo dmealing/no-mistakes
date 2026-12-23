@@ -50,7 +50,11 @@ test_agent_timeout: "30m"
 
 step_stall_timeout: "1h"
 
-bundle_hold_max: "4h"
+bundle:
+  max_tasks: 3
+  max_production_lines: 600
+  max_wait: "2h"
+  merging_deploys: false
 
 test_slots: 2
 
@@ -986,16 +990,30 @@ The CI step is exempt because its monitor deliberately deduplicates unchanged po
 The watchdog also fails a run whose worktree directory was removed out from under it or whose recorded agent process died without the step observing the exit, regardless of this setting.
 See [the daemon lifecycle](/no-mistakes/concepts/daemon/) for the full dead-run model.
 
-### bundle_hold_max
+### bundle
 
-How long a fix may stay on the [hold list](/no-mistakes/reference/cli/#hold-list) (`axi triage --hold`) before `axi triage`, `axi triage --holds`, and `axi status` mark it `hold overdue`.
+Limits on rolling small tasks into one branch and one pull request.
+[`axi triage`](/no-mistakes/reference/cli/#no-mistakes-axi-triage) and the [pre-run check](/no-mistakes/reference/cli/#pre-run-check) of `axi run` enforce them; `no-mistakes axi triage --bundle-config` prints the values in force for the current repository.
 
-|         |                        |
-| ------- | ---------------------- |
-| Type    | `string` (Go duration) |
-| Default | `4h`                   |
+```yaml
+bundle:
+  max_tasks: 3
+  max_production_lines: 600
+  max_wait: "2h"
+  merging_deploys: false
+```
 
-Set it to `off` (`none`, `never`, and `unlimited` are accepted aliases), `0`, or any non-positive duration to never mark a hold overdue. The mark is a signal only: an overdue hold is never released or run on its own.
+| Key | Type | Default | Meaning |
+| --- | ---- | ------- | ------- |
+| `max_tasks` | `int`, 1 or more | `3` | Most [tasks](/no-mistakes/reference/cli/#tasks-in-a-branch) one branch may carry. `1` disables grouping: no held fix ever fits another branch. |
+| `max_production_lines` | `int`, 1 or more | `600` | Most [production lines](/no-mistakes/reference/cli/#production-lines) in a branch that carries more than one task, for cheap and strong reviews alike. One task on its own is never limited. |
+| `max_wait` | Go duration `string`, 0 or more | `2h` | How long a fix may stay on the [hold list](/no-mistakes/reference/cli/#hold-list) before `axi triage`, `axi triage --holds` and `axi status` mark it `hold overdue`. `"0"` or `"0s"` disables waiting: every hold is overdue at once. The mark is a signal only; an overdue hold is never released or run on its own. |
+| `merging_deploys` | `bool` | `false` | Says that merging to this project's base branch deploys it. no-mistakes only reports it, for the tools that decide when to merge. |
+
+A key left out keeps its default, and an invalid value or unknown key fails config loading.
+[`repository_overrides`](#machine-local-bundle-limits) can set any of them for one repository; a repository's `.no-mistakes.yaml` cannot.
+
+`bundle.max_wait` replaces the retired `bundle_hold_max` key. A config that still has `bundle_hold_max` loads, but its value is ignored.
 
 ### test_slots
 
@@ -1659,7 +1677,7 @@ rendering behavior and provider caveats. Invalid modes fail config loading.
 ### repository_overrides
 
 Machine-local settings scoped to one repository by remote host and full repository path.
-This lets one machine add checks, lower command scheduling priority, override `ci_mode`, add review, documentation, and live-validation guidance, choose review-loop agents, or apply ticket conventions without adding settings to that repository.
+This lets one machine add checks, lower command scheduling priority, override `ci_mode` and the `bundle` limits, add review, documentation, and live-validation guidance, choose review-loop agents, or apply ticket conventions without adding settings to that repository.
 Remote hosts are matched case-insensitively.
 HTTP, HTTPS, SSH, and Git-protocol URLs, plus scp-style remotes, are accepted; the transport scheme is not part of the match.
 A URL's scheme-default port (80, 443, 22, or 9418 for HTTP, HTTPS, SSH, or Git) matches an omitted port; non-default ports remain distinct.
@@ -1699,6 +1717,23 @@ repository_overrides:
 `ci_mode` accepts `local` or `github`; omitting it (or leaving it empty) inherits the global `ci_mode`. Any other value fails config loading with an error naming `ci_mode` and the normalized repository key.
 The entry is matched against the registered repository's remote using the same normalization rules as other `repository_overrides` fields, and applies across the daemon, launch clients, status output, and the Test step's broad-regression scope.
 A repository's `.no-mistakes.yaml` cannot set `ci_mode`.
+
+#### Machine-local bundle limits
+
+A matching entry can override any of the machine-wide [`bundle`](#bundle) limits for that one repository:
+
+```yaml
+bundle:
+  max_tasks: 3
+repository_overrides:
+  https://github.com/acme/widget.git:
+    bundle:
+      max_tasks: 2
+      merging_deploys: true
+```
+
+Each key left out inherits the global `bundle` value, or the built-in default when that is unset too. Values are validated like the global ones, with an error naming the normalized repository key.
+The entry is matched against the registered repository's remote, or `origin` for an unregistered checkout.
 
 #### Machine-local PR publication defaults
 

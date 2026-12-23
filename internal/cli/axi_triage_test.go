@@ -87,15 +87,15 @@ func TestAxiRunStopsTheThirdBranchOfAProject(t *testing.T) {
 	}
 }
 
-func TestAxiRunStopsASmallChangeWithASibling(t *testing.T) {
+func TestAxiRunStopsASmallChangeWithASiblingOnlyForTheLane(t *testing.T) {
 	launched, _ := triageRunFixture(t, "lane-a")
 
 	out, err := runAxiRunForTriageTest(t, nil)
 	if code, ok := err.(*exitError); !ok || code.code != triageStopExitCode {
 		t.Fatalf("err = %v, want exit %d\n%s", err, triageStopExitCode, out)
 	}
-	if !strings.Contains(out, string(triage.RuleSmallWithSibling)) || !strings.Contains(out, "--triage-override") {
-		t.Fatalf("output does not report the small-change stop and how to override it:\n%s", out)
+	if !strings.Contains(out, string(triage.RuleThirdBranch)) || strings.Contains(out, "small-change-with-sibling") || !strings.Contains(out, "--triage-override") {
+		t.Fatalf("output does not report only the third-branch stop and how to override it:\n%s", out)
 	}
 	if len(*launched) != 0 {
 		t.Fatalf("a stopped check still launched: %v", *launched)
@@ -117,7 +117,7 @@ func TestAxiRunOverrideStartsTheRunAndRecordsTheReason(t *testing.T) {
 	if err != nil {
 		t.Fatalf("override not recorded: %v", err)
 	}
-	if !strings.Contains(string(data), `"reason":"`+reason+`"`) || !strings.Contains(string(data), `"rules":["third-branch","small-change-with-sibling"]`) || !strings.Contains(string(data), `"branch":"feature/omit"`) {
+	if !strings.Contains(string(data), `"reason":"`+reason+`"`) || !strings.Contains(string(data), `"rules":["third-branch"]`) || !strings.Contains(string(data), `"branch":"feature/omit"`) {
 		t.Fatalf("override record = %s", data)
 	}
 }
@@ -176,9 +176,6 @@ func TestAxiRunStopsWithOneSiblingEvenForALargeChange(t *testing.T) {
 	}
 	if !strings.Contains(out, "verdict: stop") || !strings.Contains(out, string(triage.RuleThirdBranch)) || !strings.Contains(out, "1 other branch of this project is in validation (lane-a)") {
 		t.Fatalf("output does not report the one-per-repo stop:\n%s", out)
-	}
-	if strings.Contains(out, string(triage.RuleSmallWithSibling)) {
-		t.Fatalf("a 400-line change must not trigger %s:\n%s", triage.RuleSmallWithSibling, out)
 	}
 	if len(*launched) != 0 {
 		t.Fatalf("a stopped check still launched: %v", *launched)
@@ -327,7 +324,7 @@ func TestAxiRunStopsAFixBundleOverTheLimit(t *testing.T) {
 	if code, ok := err.(*exitError); !ok || code.code != triageStopExitCode {
 		t.Fatalf("err = %v, want exit %d\n%s", err, triageStopExitCode, out)
 	}
-	if !strings.Contains(out, string(triage.RuleBundleOverLimit)) || !strings.Contains(out, "pool of 3 separate fixes, 1,200 production lines") || !strings.Contains(out, "--triage-override") {
+	if !strings.Contains(out, string(triage.RuleBundleOverLimit)) || !strings.Contains(out, "pool of 3 separate fixes, 1,200 production lines: over the limit of 600 production lines") || !strings.Contains(out, "--triage-override") {
 		t.Fatalf("output does not report the bundle-over-limit stop and how to override it:\n%s", out)
 	}
 	if len(*launched) != 0 {
@@ -612,13 +609,13 @@ func TestAxiTriageSkipClassWithSiblingInValidation(t *testing.T) {
 		t.Fatalf("skip-class must not print stop help:\n%s", out)
 	}
 
-	// Explicit `axi run` still enforces small-change-with-sibling.
+	// Explicit `axi run` still enforces third-branch.
 	runOut, runErr := runAxiRunForTriageTest(t, nil)
 	if code, ok := runErr.(*exitError); !ok || code.code != triageStopExitCode {
 		t.Fatalf("axi run err = %v, want exit %d:\n%s", runErr, triageStopExitCode, runOut)
 	}
-	if !strings.Contains(runOut, "verdict: stop") || !strings.Contains(runOut, string(triage.RuleSmallWithSibling)) {
-		t.Fatalf("axi run did not preserve small-change-with-sibling stop:\n%s", runOut)
+	if !strings.Contains(runOut, "verdict: stop") || !strings.Contains(runOut, string(triage.RuleThirdBranch)) {
+		t.Fatalf("axi run did not preserve the third-branch stop:\n%s", runOut)
 	}
 	if len(*launched) != 0 {
 		t.Fatalf("stopped axi run still launched: %v", *launched)
@@ -640,8 +637,8 @@ func TestAxiTriageReviewClassWithSiblingStops(t *testing.T) {
 	if !strings.Contains(out, "gate: review") || !strings.Contains(out, "verdict: stop") || !topLevelStopsField.MatchString(out) {
 		t.Fatalf("want gate: review, verdict: stop, and stops:\n%s", out)
 	}
-	if !strings.Contains(out, string(triage.RuleSmallWithSibling)) || !strings.Contains(out, "Do NOT start the run") {
-		t.Fatalf("want small-change-with-sibling stop and stop help:\n%s", out)
+	if !strings.Contains(out, string(triage.RuleThirdBranch)) || !strings.Contains(out, "Do NOT start the run") {
+		t.Fatalf("want third-branch stop and stop help:\n%s", out)
 	}
 	if got := runSkipIn(t, out); got != triage.ReviewOnlySkip {
 		t.Fatalf("run --skip = %q, want %q:\n%s", got, triage.ReviewOnlySkip, out)
