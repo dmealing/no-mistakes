@@ -9,11 +9,10 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/config"
 )
 
-// Local Test is targeted validation of the requested intent. This repository
-// must not dogfood a complete-suite commands.test override (historically
-// go test -race ./...), which burned multi-hour local walks while remote CI
-// already owns the race-enabled full suite.
-func TestDogfoodConfig_NoBroadLocalTestCommand(t *testing.T) {
+// Local Test dogfoods the configured command: this repository's existing suite,
+// fast (no -race). The race-enabled walk stays in remote CI
+// (.github/workflows/ci.yml) and must not return as a local Test override.
+func TestDogfoodConfig_LocalTestRunsTheExistingSuiteFast(t *testing.T) {
 	t.Parallel()
 
 	root, err := os.Getwd()
@@ -24,23 +23,8 @@ func TestDogfoodConfig_NoBroadLocalTestCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadRepo: %v", err)
 	}
-	if got := strings.TrimSpace(cfg.Commands.Test); got != "" {
-		t.Fatalf("dogfood commands.test = %q, want empty so local Test stays agent-targeted; put broad regression in remote CI", got)
-	}
-
-	raw, err := os.ReadFile(filepath.Join(root, ".no-mistakes.yaml"))
-	if err != nil {
-		t.Fatalf("read .no-mistakes.yaml: %v", err)
-	}
-	content := string(raw)
-	for _, forbid := range []string{
-		`test: "go test -race ./..."`,
-		`test: 'go test -race ./...'`,
-		`test: go test -race ./...`,
-	} {
-		if strings.Contains(content, forbid) {
-			t.Fatalf(".no-mistakes.yaml still configures broad local Test %q", forbid)
-		}
+	if got := strings.TrimSpace(cfg.Commands.Test); got != "go test ./..." {
+		t.Fatalf("dogfood commands.test = %q, want the existing suite without -race; the race-enabled walk stays in remote CI", got)
 	}
 }
 
