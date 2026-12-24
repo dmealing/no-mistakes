@@ -7,8 +7,8 @@
 # test.live_evidence: false then makes the passing configured suite the whole
 # Test step - the evidence agent only diagnoses a failing baseline - so no
 # already-passing tests are run a second time. See
-# docs/src/content/docs/reference/repo-config.md (commands.test,
-# test.live_evidence) and docs/src/content/docs/reference/pipeline-steps.md
+# docs/src/content/docs/reference/repo-config.md (commands.test) and
+# docs/src/content/docs/reference/pipeline-steps.md
 # (Test). Lint and format stay explicit so those gates stay deterministic.
 # Note: test.live_evidence applies only on builds that support it.
 
