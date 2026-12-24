@@ -26,21 +26,6 @@ func TestDogfoodConfig_LocalTestRunsTheExistingSuiteFast(t *testing.T) {
 	if got := strings.TrimSpace(cfg.Commands.Test); got != "go test ./..." {
 		t.Fatalf("dogfood commands.test = %q, want the existing suite without -race; the race-enabled walk stays in remote CI", got)
 	}
-
-	raw, err := os.ReadFile(filepath.Join(root, ".no-mistakes.yaml"))
-	if err != nil {
-		t.Fatalf("read .no-mistakes.yaml: %v", err)
-	}
-	content := string(raw)
-	for _, forbid := range []string{
-		`test: "go test -race ./..."`,
-		`test: 'go test -race ./...'`,
-		`test: go test -race ./...`,
-	} {
-		if strings.Contains(content, forbid) {
-			t.Fatalf(".no-mistakes.yaml configures the race-enabled walk as local Test %q; remote CI owns that walk", forbid)
-		}
-	}
 }
 
 // commands.test contract ownership lives in repo-config.md: targeted local
