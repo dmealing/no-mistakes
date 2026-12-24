@@ -1,15 +1,24 @@
 # no-mistakes' own dogfood config.
-# Local Test is intentionally empty: the Test step is targeted validation of the
-# requested intent (agent-driven smallest relevant checks + evidence), never a
-# repository-wide regression suite. Broad race-enabled Go coverage stays in
-# remote CI (`go test -race ./...` in .github/workflows/ci.yml) and remains
-# mandatory before a PR is ready. See docs/src/content/docs/reference/repo-config.md
-# (commands.test) and docs/src/content/docs/reference/pipeline-steps.md (Test).
-# Lint and format stay explicit so those gates stay deterministic.
+# The Test step's configured test command runs this repository's existing
+# suite, fast (no -race: race-enabled coverage stays in remote CI,
+# `go test -race ./...` in .github/workflows/ci.yml, and remains mandatory
+# before a PR is ready) and self-cleaning (go test cleans up its own
+# temporary state, and the step's rules remove anything else transient).
+# test.live_evidence: false then makes the passing configured suite the whole
+# Test step - the evidence agent only diagnoses a failing baseline - so no
+# already-passing tests are run a second time. See
+# docs/src/content/docs/reference/repo-config.md (commands.test,
+# test.live_evidence) and docs/src/content/docs/reference/pipeline-steps.md
+# (Test). Lint and format stay explicit so those gates stay deterministic.
+# Note: test.live_evidence applies only on builds that support it.
 
 commands:
   lint: "make lint"
   format: "gofmt -w ."
+  test: "go test ./..."
+
+test:
+  live_evidence: false
 
 # Documentation ownership map for the document step's placement policy.
 document:
