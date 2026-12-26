@@ -235,18 +235,46 @@ func TestTestStep_LocalCIMode_AbsentConfiguredSuiteStillRunsFullSuite(t *testing
 	}
 }
 
-// A failed configured suite proves nothing passed at this head, so the evidence
-// turn keeps the complete-suite run.
-func TestTestStep_LocalCIMode_FailedConfiguredSuiteStillRunsFullSuite(t *testing.T) {
+// An ordinary test failure from commands.test scopes the agent to fix and
+// verify only the specific failing test(s) without re-running the full command,
+// because no-mistakes re-runs commands.test once after committing the fix.
+// An infrastructure/signal exit (e.g. 137) is not an ordinary test failure and
+// leaves the local full-suite scope untouched.
+func TestTestStep_LocalCIMode_FailedConfiguredSuiteScopesOrdinaryFailure(t *testing.T) {
 	t.Parallel()
-	prompts, _, _ := localEvidencePrompts(t, config.Commands{Test: "exit 3"}, false)
-	if len(prompts) != 1 {
-		t.Fatalf("expected one evidence turn, got %d agent calls", len(prompts))
-	}
-	if !strings.Contains(prompts[0], "Configured test command failed with exit code 3: `exit 3`") {
-		t.Fatalf("evidence prompt missing the failed baseline, got:\n%s", prompts[0])
-	}
-	assertFullSuiteAsked(t, prompts[0])
+	t.Run("ordinary test failure scopes to failing test only", func(t *testing.T) {
+		t.Parallel()
+		prompts, _, _ := localEvidencePrompts(t, config.Commands{Test: "exit 3"}, false)
+		if len(prompts) != 1 {
+			t.Fatalf("expected one evidence turn, got %d agent calls", len(prompts))
+		}
+		for _, want := range []string{
+			"Configured test command failed with exit code 3: `exit 3`",
+			"failed with an ordinary test failure",
+			"verify ONLY the specific failing test(s)",
+			"Do NOT run `exit 3`, the full repository test script, or the complete repository test suite, and do NOT spawn concurrent or background test runs.",
+			"no-mistakes will commit your fix and re-run `exit 3` once",
+		} {
+			if !strings.Contains(prompts[0], want) {
+				t.Errorf("evidence prompt missing %q, got:\n%s", want, prompts[0])
+			}
+		}
+		if strings.Contains(prompts[0], fullSuiteEvidenceRule) {
+			t.Errorf("ordinary test failure prompt must not ask for full regression suite:\n%s", prompts[0])
+		}
+	})
+
+	t.Run("infrastructure signal failure keeps full-suite scope", func(t *testing.T) {
+		t.Parallel()
+		prompts, _, _ := localEvidencePrompts(t, config.Commands{Test: "exit 137"}, false)
+		if len(prompts) != 1 {
+			t.Fatalf("expected one evidence turn, got %d agent calls", len(prompts))
+		}
+		if !strings.Contains(prompts[0], "Configured test command failed with exit code 137: `exit 137`") {
+			t.Fatalf("evidence prompt missing the failed baseline, got:\n%s", prompts[0])
+		}
+		assertFullSuiteAsked(t, prompts[0])
+	})
 }
 
 // A fix round commits a new head before the configured suite runs, so that
@@ -286,9 +314,11 @@ func TestWithConfiguredSuiteResult(t *testing.T) {
 		{name: "passed alongside a failed machine-local check", scope: localRegressionScope, testCmd: "make test", baseline: []checkResult{{Command: "make test"}, {Command: "extra", Local: true, ExitCode: 1}}, baselineHead: "h1", evidenceHead: "h1", wantNarrowed: true},
 		{name: "passed at an older head", scope: localRegressionScope, testCmd: "make test", baseline: passed, baselineHead: "h0", evidenceHead: "h1"},
 		{name: "not run", scope: localRegressionScope, testCmd: "make test", evidenceHead: "h1"},
-		{name: "failed", scope: localRegressionScope, testCmd: "make test", baseline: []checkResult{{Command: "make test", ExitCode: 2}}, baselineHead: "h1", evidenceHead: "h1"},
+		{name: "ordinary failure narrows in local mode", scope: localRegressionScope, testCmd: "make test", baseline: []checkResult{{Command: "make test", ExitCode: 2}}, baselineHead: "h1", evidenceHead: "h1", wantNarrowed: true},
+		{name: "ordinary failure narrows in github mode", scope: githubRegressionScope, testCmd: "make test", baseline: []checkResult{{Command: "make test", ExitCode: 1}}, baselineHead: "h1", evidenceHead: "h1", wantNarrowed: true},
+		{name: "infra signal failure stays unnarrowed", scope: localRegressionScope, testCmd: "make test", baseline: []checkResult{{Command: "make test", ExitCode: 137}}, baselineHead: "h1", evidenceHead: "h1"},
 		{name: "only a machine-local check passed", scope: localRegressionScope, baseline: []checkResult{{Command: "extra", Local: true}}, baselineHead: "h1", evidenceHead: "h1"},
-		{name: "github mode is untouched", scope: githubRegressionScope, testCmd: "make test", baseline: passed, baselineHead: "h1", evidenceHead: "h1"},
+		{name: "github mode pass is untouched", scope: githubRegressionScope, testCmd: "make test", baseline: passed, baselineHead: "h1", evidenceHead: "h1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

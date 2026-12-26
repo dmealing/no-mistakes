@@ -804,18 +804,23 @@ func TestReviewStep_FixMode_FocusedVerificationContract(t *testing.T) {
 
 	for _, want := range []string{
 		"Apply all the fixes you intend to make first; do not run any verification in between individual fixes.",
-		"After all fixes are applied, run one focused verification limited to the changed area at the end of the fix round: re-run every test that exercises code your fixes touched - the tests of each package or file you edited, and every test file you edited or added. If a re-run fails because of your fix, correct the fix and re-run those tests before handing back.",
-		"Do NOT run the complete repository test suite or lint suite during this fix round. The pipeline has dedicated test and lint steps after review that are the authoritative test and lint gates; their coverage may itself be focused on the changed area when the repository has no configured test or lint commands.",
+		"After all fixes are applied, run at most one quick check limited to your fixes (at most 2 minutes total): a fast compile/syntax check or a targeted single-file test for the new or edited assertions. If that quick check fails because of your fix, correct the fix and re-run only that quick check before handing back.",
+		"Do NOT run full test suites, multi-file or package-wide test loops, integration tests, E2E/Playwright tests, Docker/container tests, `mvn verify`, lint suites, background jobs (`run_in_background`), or `sleep` waits during this fix round. The dedicated `test` and `lint` steps follow immediately after review and own full test and lint verification.",
 	} {
 		if !strings.Contains(fixPrompt, want) {
 			t.Errorf("expected fixer prompt to contain %q, got:\n%s", want, fixPrompt)
 		}
 	}
 
-	// The open-ended instruction that invited repeated full-suite verification
-	// must be gone.
-	if strings.Contains(fixPrompt, "Verify that the issues are resolved before finishing") {
-		t.Errorf("fixer prompt still carries the open-ended full-suite verification instruction:\n%s", fixPrompt)
+	// The open-ended and full-touched-test instructions that invited 12m+
+	// suite runs inside review-fix must be gone.
+	for _, forbid := range []string{
+		"Verify that the issues are resolved before finishing",
+		"re-run every test that exercises code your fixes touched",
+	} {
+		if strings.Contains(fixPrompt, forbid) {
+			t.Errorf("fixer prompt still carries %q:\n%s", forbid, fixPrompt)
+		}
 	}
 }
 

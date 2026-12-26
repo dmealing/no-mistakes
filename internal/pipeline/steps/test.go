@@ -76,31 +76,44 @@ var localRegressionScope = testRegressionScope{
 // change, so a second complete-suite walk by the agent repeats it at the same
 // commit for no new evidence. The %[1]s verb is the configured command.
 const (
-	localSuitePassedEvidenceRule = "Broad regression for this change is the configured test command `%[1]s`, which already ran and passed at this target commit (see the baseline above). Do NOT run this repository's complete regression test suite again in this turn. Run it once more only if you change source or test files in this turn: then re-run `%[1]s` after your last change and report a failure as a finding even when this change did not obviously cause it. Record in \"tested\" that broad regression came from the configured test command `%[1]s` with its passing outcome, and say so in \"testing_summary\". No later step and no external system runs broad regression for this change."
-	localSuitePassedOverrideRule = "Run the targeted scenarios only; the configured test command's passing run at this commit already supplied broad regression. A driver or user instruction asking for broad or full-suite confirmation is answered by that run: it neither moves a second complete-suite run into this turn nor replaces the per-scenario evidence this step must still produce."
+	localSuitePassedEvidenceRule    = "Broad regression for this change is the configured test command `%[1]s`, which already ran and passed at this target commit (see the baseline above). Do NOT run this repository's complete regression test suite again in this turn. Run it once more only if you change source or test files in this turn: then re-run `%[1]s` after your last change and report a failure as a finding even when this change did not obviously cause it. Record in \"tested\" that broad regression came from the configured test command `%[1]s` with its passing outcome, and say so in \"testing_summary\". No later step and no external system runs broad regression for this change."
+	localSuitePassedOverrideRule    = "Run the targeted scenarios only; the configured test command's passing run at this commit already supplied broad regression. A driver or user instruction asking for broad or full-suite confirmation is answered by that run: it neither moves a second complete-suite run into this turn nor replaces the per-scenario evidence this step must still produce."
+	ordinaryTestFailureEvidenceRule = "The configured test command `%[1]s` failed with an ordinary test failure (see the baseline above). Fix the failing test or code and verify ONLY the specific failing test(s) (for example `-Dtest=<FailingClass>`, a single test file, or a single test case, at most 2 minutes). Do NOT run `%[1]s`, the full repository test script, or the complete repository test suite, and do NOT spawn concurrent or background test runs. Stop and hand back as soon as the targeted failing test passes: no-mistakes will commit your fix and re-run `%[1]s` once to verify the full suite."
+	ordinaryTestFailureOverrideRule = "Verify only the specific failing test(s) after your fix and let no-mistakes re-run `%[1]s` once after committing. A driver or user instruction asking for broad or full-suite confirmation does NOT move the full test command into this turn."
 )
 
-// withConfiguredSuiteResult narrows a local-mode scope's evidence rules when
-// the repository's configured test command passed at evidenceHead, the head
-// the evidence turn validates. Every other case keeps the scope unchanged:
-// github mode (remote CI owns regression), no configured command (the
-// evidence turn is the only broad run), a failed configured command, and a
-// configured run at any other head, because broad regression is never skipped
-// on a head no suite passed on. Machine-local additional checks are the
-// operator's additions, not the repository's suite, so they never count.
+// withConfiguredSuiteResult adjusts a scope's evidence rules based on the
+// repository's configured test command result at evidenceHead:
+//   - in local mode, when commands.test passed at evidenceHead, that run IS
+//     the broad regression, so the evidence turn keeps only targeted scenarios;
+//   - in either mode, when commands.test failed with an ordinary (non-infra,
+//     non-signal) test failure at evidenceHead, the agent fixes and verifies
+//     only the failing test(s) without re-running the full command, and
+//     no-mistakes re-runs commands.test once after committing the fix.
+//
+// Machine-local additional checks are the operator's additions, not the
+// repository's suite, so they never count.
 func (scope testRegressionScope) withConfiguredSuiteResult(testCmd string, baseline []checkResult, baselineHead, evidenceHead string) testRegressionScope {
-	if scope != localRegressionScope || testCmd == "" || baselineHead == "" || baselineHead != evidenceHead {
+	if testCmd == "" || baselineHead == "" || baselineHead != evidenceHead {
 		return scope
 	}
 	for _, result := range baseline {
 		if result.Local || result.Command != testCmd {
 			continue
 		}
-		if result.ExitCode != 0 {
+		if result.ExitCode == 0 {
+			if scope != localRegressionScope {
+				return scope
+			}
+			scope.evidenceSuiteRule = fmt.Sprintf(localSuitePassedEvidenceRule, testCmd)
+			scope.evidenceOverrideRule = localSuitePassedOverrideRule
 			return scope
 		}
-		scope.evidenceSuiteRule = fmt.Sprintf(localSuitePassedEvidenceRule, testCmd)
-		scope.evidenceOverrideRule = localSuitePassedOverrideRule
+		if !retryableTestExitCodes[result.ExitCode] {
+			scope.evidenceSuiteRule = fmt.Sprintf(ordinaryTestFailureEvidenceRule, testCmd)
+			scope.evidenceOverrideRule = fmt.Sprintf(ordinaryTestFailureOverrideRule, testCmd)
+			return scope
+		}
 		return scope
 	}
 	return scope
@@ -180,6 +193,13 @@ func (s *TestStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, e
 		fixSummary = NoChangesAppliedSummary
 	} else if sctx.Fixing {
 		historySection := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx) + planSection + testguidance.Rule
+		configuredFixRule := ""
+		if sctx.Config.Commands.Test != "" {
+			configuredFixRule = fmt.Sprintf(
+				"\n- Verify ONLY the specific failing test(s) (for example `-Dtest=<FailingClass>`, a single test file, or a single test case, at most 2 minutes). Do NOT run `%s`, the full repository test script, or concurrent/background test runs. Stop and hand back as soon as the targeted failing test passes: no-mistakes will commit your fix and re-run `%s` once.",
+				sctx.Config.Commands.Test, sctx.Config.Commands.Test,
+			)
+		}
 		fixPrompt := fmt.Sprintf(
 			`Fix the failing tests in this repository. Reproduce the specific failure, identify the root cause, and fix either the tests or the code so that failure passes.
 
@@ -193,7 +213,7 @@ Rules:
 - Do not refactor beyond what is needed for that root-cause fix.
 - If tests fail, determine whether the problem is a real product/code failure, a setup/environment problem you can fix, or a flaky/infrastructure issue.
 - Do NOT run linters, formatters, or static analysis tools.
-- Reproduce the specific failing case first (the exact test, package, script, or check named in the findings), then re-run only that focused verification after the fix.
+- Reproduce the specific failing case first (the exact test, package, script, or check named in the findings), then re-run only that focused verification after the fix.%s
 - Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
 - %s
 - %s
@@ -206,6 +226,7 @@ Rules:
 			baseSHA,
 			sctx.Run.HeadSHA,
 			testRunbookSections(sctx),
+			configuredFixRule,
 			processStopRule,
 			scope.fixSuiteRule,
 			scope.fixOverrideRule,
@@ -227,6 +248,7 @@ Previous test findings to address:
 			FallbackSummary: "fix test failures",
 			RunAgent: func(runOpts agent.RunOpts) (*agent.Result, error) {
 				runOpts.RequireCompletedChildren = true
+				runOpts.Env = append(append([]string(nil), runOpts.Env...), agent.ClaudeDisableBackgroundTasksEnvVar+"=1")
 				result, runErr := sctx.RunAgentBudget(sctx.Ctx, fixTimeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, runOpts)
 				if runErr != nil {
 					return nil, testAgentError(fixTimeout, "agent fix tests", runErr)
@@ -473,7 +495,11 @@ Rules:
 		reassessHistory,
 		agent.MemoryFilesRule,
 	) + testRepairScopeRules
-	findings, producer, err := runTestAnalyzer(sctx, evidencePrompt)
+	var analyzerEnv []string
+	if hasOrdinaryRepoTestFailure(testCmd, baselineResults) {
+		analyzerEnv = []string{agent.ClaudeDisableBackgroundTasksEnvVar + "=1"}
+	}
+	findings, producer, err := runTestAnalyzer(sctx, evidencePrompt, analyzerEnv)
 	if err != nil {
 		if errors.Is(err, errTestAgentTimeout) {
 			outcome := testAgentTimeoutOutcome(sctx, err, startHead, baselineFindings, baselineSummary, baselineExitCode)
@@ -582,7 +608,7 @@ const testAnalyzerMaxAttempts = 3
 
 // runTestAnalyzer returns the validated findings and the agent result that
 // produced them, which attributes any worktree changes the turn left.
-func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, *agent.Result, error) {
+func runTestAnalyzer(sctx *pipeline.StepContext, prompt string, extraEnv []string) (Findings, *agent.Result, error) {
 	current := prompt
 	var lastErr error
 	for attempt := 1; attempt <= testAnalyzerMaxAttempts; attempt++ {
@@ -598,6 +624,7 @@ func runTestAnalyzer(sctx *pipeline.StepContext, prompt string) (Findings, *agen
 		result, err := sctx.RunAgentBudget(sctx.Ctx, timeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, agent.RunOpts{
 			RequireCompletedChildren: true,
 			Prompt:                   current,
+			Env:                      extraEnv,
 			CWD:                      sctx.WorkDir,
 			JSONSchema:               testFindingsSchema,
 			OnChunk:                  sctx.LogChunk,
@@ -832,6 +859,22 @@ func (b testBaseline) retryable() bool {
 		}
 	}
 	return true
+}
+
+// hasOrdinaryRepoTestFailure reports whether the repository's configured
+// commands.test ran and failed with an ordinary (non-infrastructure,
+// non-signal) exit code.
+func hasOrdinaryRepoTestFailure(testCmd string, results []checkResult) bool {
+	if testCmd == "" {
+		return false
+	}
+	for _, result := range results {
+		if result.Local || result.Command != testCmd {
+			continue
+		}
+		return result.ExitCode != 0 && !retryableTestExitCodes[result.ExitCode]
+	}
+	return false
 }
 
 // runTestBaseline runs the configured test checks once at the current head

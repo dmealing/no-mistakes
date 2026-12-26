@@ -605,19 +605,16 @@ func TestMaxConcurrentRuns_RecoveredParkedRunsShareCap(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	if err := m.HandleRespond(ids[1], types.StepDocument, types.ActionApprove, nil); err == nil {
-		t.Fatal("queued recovered run accepted approval while the first held its slot")
-	}
+	// Both recovered runs park on StepDocument and release the concurrency
+	// slot while waiting on an answer, so both become immediately answerable
+	// while still sharing max_concurrent_runs: 1 once resumed.
 	approve(ids[0])
 	expectQueuedBranch(t, started, "feature/first")
-	if err := m.HandleRespond(ids[1], types.StepDocument, types.ActionApprove, nil); err == nil {
-		t.Fatal("second recovered run resumed before the first executor finished")
-	}
+	approve(ids[1])
 	expectNoQueuedBranch(t, started)
 	if err := m.HandleCancel(ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	approve(ids[1])
 	expectQueuedBranch(t, started, "feature/second")
 	if err := m.HandleCancel(ids[1]); err != nil {
 		t.Fatal(err)
@@ -675,12 +672,22 @@ func TestMaxConcurrentRuns_CancelRecoveredRunPreservesUnpublishedHead(t *testing
 			if err := os.WriteFile(p.ConfigFile(), append(content, []byte("max_concurrent_runs: 1\n")...), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			holderStarted := make(chan string, 2)
+			var callNum atomic.Int32
 			m := NewRunManager(d, p, func() []pipeline.Step {
+				if callNum.Add(1) == 1 {
+					return []pipeline.Step{&notifyBlockStep{name: types.StepReview, started: holderStarted}}
+				}
 				return []pipeline.Step{&mockApprovalStep{name: types.StepDocument}, &mockPassStep{name: types.StepLint}}
 			})
 			t.Cleanup(m.Shutdown)
 			repo, submitted := setupTestGitRepo(t, p, d, "cancel-recovered")
-			insertParkedQueueTestRun(t, p, d, repo, "feature/held", submitted)
+			// Hold the single active concurrency slot with a genuinely running
+			// run so the recovered parked run stays queued in runQueue.
+			if _, err := m.startRun(context.Background(), repo, "feature/active-holder", submitted, submitted, "push", nil, "", "", false, "", nil); err != nil {
+				t.Fatal(err)
+			}
+			expectQueuedBranch(t, holderStarted, "feature/active-holder")
 			run := insertParkedQueueTestRun(t, p, d, repo, "feature/queued", submitted)
 			gateDir := p.RepoDir(repo.ID)
 			gitCmd(t, gateDir, "update-ref", "refs/heads/"+run.Branch, submitted)
@@ -696,8 +703,8 @@ func TestMaxConcurrentRuns_CancelRecoveredRunPreservesUnpublishedHead(t *testing
 				t.Fatal(err)
 			}
 			plans := m.recoverableParkedRuns(context.Background())
-			if len(plans) != 2 {
-				t.Fatalf("recoverable plans = %d, want two", len(plans))
+			if len(plans) != 1 {
+				t.Fatalf("recoverable plans = %d, want one", len(plans))
 			}
 			m.resumeRecoveredRuns(plans)
 			if err := m.HandleRespond(run.ID, types.StepDocument, types.ActionApprove, nil); err == nil {

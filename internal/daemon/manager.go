@@ -70,6 +70,8 @@ type RunManager struct {
 	// the max_concurrent_runs cap, in submission order. Guarded by mu; see
 	// run_queue.go.
 	runQueue          []queuedRun
+	parkedRuns        map[string]bool   // runID → true while parked at an approval gate (holds no slot)
+	resumeQueue       []*resumeWaiter   // answered parked runs waiting to re-acquire a slot (FIFO, ahead of runQueue)
 	runRemotes        map[string]string // runID → normalized remote of each run in executors
 	reservedSlots     map[string]int    // normalized remote → reserved slots
 	testSlotCap       int               // current test_slots, paired with reservedSlots
@@ -147,6 +149,7 @@ func NewRunManager(database *db.DB, p *paths.Paths, stepFactory StepFactory) *Ru
 	}
 	m := &RunManager{
 		executors:       make(map[string]*pipeline.Executor),
+		parkedRuns:      make(map[string]bool),
 		runRemotes:      make(map[string]string),
 		cancels:         make(map[string]context.CancelCauseFunc),
 		dones:           make(map[string]chan struct{}),
@@ -182,6 +185,8 @@ func (m *RunManager) newExecutor(cfg *config.Config, ag agent.Agent, execSteps [
 	executor.SetTestSlotPool(m.testSlots)
 	executor.SetTestHostGate(&pipeline.TestHostGate{Settings: m.currentHostAdmission, Health: m.hostHealth})
 	executor.SetMaxBuildJobs(m.currentMaxBuildJobs)
+	executor.OnGatePark = m.onRunParked
+	executor.OnGateResume = m.onRunResuming
 	return executor
 }
 
@@ -616,6 +621,8 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 				}
 				m.mu.Lock()
 				delete(m.executors, plan.run.ID)
+				delete(m.parkedRuns, plan.run.ID)
+				m.removeResumeWaiterLocked(plan.run.ID)
 				delete(m.runRemotes, plan.run.ID)
 				delete(m.cancels, plan.run.ID)
 				delete(m.dones, plan.run.ID)
@@ -2154,6 +2161,8 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 				// Remove tracking.
 				m.mu.Lock()
 				delete(m.executors, run.ID)
+				delete(m.parkedRuns, run.ID)
+				m.removeResumeWaiterLocked(run.ID)
 				delete(m.runRemotes, run.ID)
 				delete(m.cancels, run.ID)
 				delete(m.dones, run.ID)

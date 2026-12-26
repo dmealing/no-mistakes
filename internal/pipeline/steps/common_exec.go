@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/safeurl"
@@ -183,10 +184,14 @@ func stepEnvironment(sctx *pipeline.StepContext) []string {
 }
 
 // commandEnvironment is stepEnvironment for a configured command, which also
-// runs under the current max_build_jobs cap. Call it once per command, so each
-// one sees the value in force when it starts.
+// runs under the current max_build_jobs cap and exports NO_MISTAKES_GATE=1
+// (matching agent subprocesses) so repo test runners recognize they are
+// already running inside a gate slot. Call it once per command, so each one
+// sees the value in force when it starts.
 func commandEnvironment(sctx *pipeline.StepContext) []string {
-	return stepEnvironmentWith(sctx, sctx.EnvWithBuildJobs())
+	extra := append([]string(nil), sctx.EnvWithBuildJobs()...)
+	extra = append(extra, agent.GateRoleEnvVar+"=1")
+	return stepEnvironmentWith(sctx, extra)
 }
 
 func stepEnvironmentWith(sctx *pipeline.StepContext, extra []string) []string {
