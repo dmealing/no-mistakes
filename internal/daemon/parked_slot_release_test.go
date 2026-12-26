@@ -448,3 +448,93 @@ func TestRestartRecovery_ParkedRunPreservesStateReleasesSlotAndResumes(t *testin
 		t.Fatalf("recovered run status = %s, want completed", got.Status)
 	}
 }
+
+func TestShutdownWhileAnsweredRunAwaitsSlot_KeepsGateForRecovery(t *testing.T) {
+	p, d := newParkedRunEnv(t)
+	appendConfig(t, p.ConfigFile(), "max_concurrent_runs: 1\n")
+
+	newManager := func() (*RunManager, *controllableStep) {
+		work := newControllableStep(types.StepLint)
+		park := &branchScopedApprovalStep{
+			name:         types.StepDocument,
+			parkBranches: map[string]bool{"feature/parked": true},
+		}
+		m := NewRunManager(d, p, func() []pipeline.Step {
+			return []pipeline.Step{park, work}
+		})
+		t.Cleanup(m.Shutdown)
+		return m, work
+	}
+
+	repo, head := setupTestGitRepo(t, p, d, "shutdown-while-resume-queued")
+	m, work := newManager()
+	parkedID, err := m.startRun(context.Background(), repo, "feature/parked", head, head, "push", nil, "", "", false, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForParkedGate(t, m, parkedID, types.StepDocument)
+
+	recoverParked := func() {
+		t.Helper()
+		m, work = newManager()
+		plans := m.recoverableParkedRuns(context.Background())
+		if len(plans) != 1 || plans[0].run.ID != parkedID {
+			t.Fatalf("recoverable plans = %d, want 1 (%s)", len(plans), parkedID)
+		}
+		m.resumeRecoveredRuns(plans)
+		waitForParkedGate(t, m, parkedID, types.StepDocument)
+	}
+
+	for _, holder := range []string{"feature/holder-live", "feature/holder-recovered"} {
+		if _, err := m.startRun(context.Background(), repo, holder, head, head, "push", nil, "", "", false, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		expectQueuedBranch(t, work.started, holder)
+		if err := m.HandleRespond(parkedID, types.StepDocument, types.ActionApprove, nil); err != nil {
+			t.Fatalf("approve parked run: %v", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			m.mu.Lock()
+			waiting := len(m.resumeQueue)
+			m.mu.Unlock()
+			if waiting == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("answered run never entered resumeQueue")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		m.Shutdown()
+
+		run, err := d.GetRun(parkedID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status != types.RunRunning || run.AwaitingAgentSince == nil {
+			t.Fatalf("after shutdown: status=%s awaiting=%v, want running and parked", run.Status, run.AwaitingAgentSince)
+		}
+		steps, err := d.GetStepsByRun(parkedID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if steps[0].Status != types.StepStatusAwaitingApproval {
+			t.Fatalf("gate step status = %s, want awaiting_approval", steps[0].Status)
+		}
+		if _, err := os.Stat(p.WorktreeDir(repo.ID, parkedID)); err != nil {
+			t.Fatalf("worktree lost across shutdown: %v", err)
+		}
+		recoverParked()
+	}
+
+	if err := m.HandleRespond(parkedID, types.StepDocument, types.ActionApprove, nil); err != nil {
+		t.Fatalf("approve recovered run: %v", err)
+	}
+	expectQueuedBranch(t, work.started, "feature/parked")
+	work.allow("feature/parked")
+	if got := waitForRunTerminalStatus(t, d, parkedID); got.Status != types.RunCompleted {
+		t.Fatalf("recovered run status = %s, want completed", got.Status)
+	}
+}

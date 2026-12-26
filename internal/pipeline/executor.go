@@ -989,7 +989,11 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 	e.notifyGatePark(run.ID)
 
 	response, reconciled, err := e.waitForApprovalOrReconcile(ctx, gate.step, reconcileCtx, gate.findings, false)
-	if errors.Is(err, ErrDaemonShutdown) {
+	var resumeErr error
+	if err == nil && (reconciled || response.action != types.ActionAbort) {
+		resumeErr = e.notifyGateResume(ctx, run.ID)
+	}
+	if errors.Is(err, ErrDaemonShutdown) || errors.Is(resumeErr, ErrDaemonShutdown) {
 		return ErrParkedAtShutdown
 	}
 	if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
@@ -1002,14 +1006,12 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFailed), "", err.Error(), &duration)
 		return e.failRun(run, repo, fmt.Errorf("step %s: waiting for approval: %w", gate.step.Name(), err), ctx)
 	}
-	if reconciled || response.action != types.ActionAbort {
-		if resumeErr := e.notifyGateResume(ctx, run.ID); resumeErr != nil {
-			if dbErr := e.db.FailStep(gate.stepResult.ID, resumeErr.Error(), duration); dbErr != nil {
-				slog.Warn("failed to mark recovered step as failed in db", "step", gate.step.Name(), "error", dbErr)
-			}
-			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFailed), "", resumeErr.Error(), &duration)
-			return e.failRun(run, repo, fmt.Errorf("step %s: waiting for execution slot: %w", gate.step.Name(), resumeErr), ctx)
+	if resumeErr != nil {
+		if dbErr := e.db.FailStep(gate.stepResult.ID, resumeErr.Error(), duration); dbErr != nil {
+			slog.Warn("failed to mark recovered step as failed in db", "step", gate.step.Name(), "error", dbErr)
 		}
+		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFailed), "", resumeErr.Error(), &duration)
+		return e.failRun(run, repo, fmt.Errorf("step %s: waiting for execution slot: %w", gate.step.Name(), resumeErr), ctx)
 	}
 	if reconciled {
 		return completeReconciledGate()
@@ -2106,7 +2108,11 @@ rounds:
 			e.notifyGatePark(run.ID)
 
 			response, reconciled, err := e.waitForApprovalOrReconcile(ctx, step, sctx, effectiveFindings, true)
-			if errors.Is(err, ErrDaemonShutdown) {
+			var resumeErr error
+			if err == nil && (reconciled || response.action != types.ActionAbort) {
+				resumeErr = e.notifyGateResume(ctx, run.ID)
+			}
+			if errors.Is(err, ErrDaemonShutdown) || errors.Is(resumeErr, ErrDaemonShutdown) {
 				return false, "", ErrParkedAtShutdown
 			}
 			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
@@ -2119,14 +2125,12 @@ rounds:
 				e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusFailed), "", err.Error(), &executionMS)
 				return false, "", fmt.Errorf("step %s: waiting for approval: %w", stepName, err)
 			}
-			if reconciled || response.action != types.ActionAbort {
-				if resumeErr := e.notifyGateResume(ctx, run.ID); resumeErr != nil {
-					if dbErr := e.db.FailStep(sr.ID, resumeErr.Error(), executionMS); dbErr != nil {
-						slog.Warn("failed to mark step as failed in db", "step", stepName, "error", dbErr)
-					}
-					e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusFailed), "", resumeErr.Error(), &executionMS)
-					return false, "", fmt.Errorf("step %s: waiting for execution slot: %w", stepName, resumeErr)
+			if resumeErr != nil {
+				if dbErr := e.db.FailStep(sr.ID, resumeErr.Error(), executionMS); dbErr != nil {
+					slog.Warn("failed to mark step as failed in db", "step", stepName, "error", dbErr)
 				}
+				e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusFailed), "", resumeErr.Error(), &executionMS)
+				return false, "", fmt.Errorf("step %s: waiting for execution slot: %w", stepName, resumeErr)
 			}
 			if reconciled {
 				phaseStart = time.Now()
