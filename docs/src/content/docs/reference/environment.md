@@ -304,6 +304,12 @@ Kill-switch injected into every pipeline agent subprocess so compact-adviser sta
 
 no-mistakes stamps `COMPACT_ADVISER_DISABLE=1` onto every spawned gate agent, including ACP aliases and managed agent servers that can load host plugins. Forge and profile overlays cannot drop the flag. The daemon process itself is unchanged; this is agent-child policy only, not a user-facing knob for the service environment.
 
+## `NO_MISTAKES_GATE` and Claude purpose guardrails
+
+Injected, not read: no-mistakes stamps `NO_MISTAKES_GATE=1` onto every spawned gate agent and onto every configured `commands.*` subprocess, so a repository's test runner can tell it already runs inside a gate slot. It is diagnostic only and never authorizes anything; see the [gate model](/no-mistakes/concepts/gate-model/).
+
+Claude invocations also receive purpose-scoped guardrails. `review-fix` sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` and caps `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` at 120000 and 180000 ms, keeping a tighter operator value already set. `test-fix`, the Test evidence analyzer when the baseline failed with an ordinary test failure, sets only `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. These bound the fixer to a quick check and stop overlapping background test runs in the same worktree.
+
 ## `NO_MISTAKES_UMAMI_HOST`
 
 Override the telemetry collection host.
