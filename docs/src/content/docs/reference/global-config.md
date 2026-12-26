@@ -738,7 +738,7 @@ Opt-in cap on how many pipeline runs execute at once on this machine. When the c
 | Range   | `0` or greater         |
 | Default | `0` (unlimited)        |
 
-`0` or unset means unlimited. An admitted run holds its slot until its executor finishes, fails, or is cancelled, including while parked at an approval gate. Recovered parked runs use the same cap and wait for a slot before resuming. Cancelling a queued run removes it from the queue without starting or resuming it.
+`0` or unset means unlimited. An admitted run holds its slot while actively executing and releases its slot while parked at an approval gate, keeping its executor and worktree live so another run can use the slot. When an answered run resumes from a parked gate, it re-acquires a slot ahead of newly submitted runs in the queue. Recovered parked runs release their slot while waiting on an answer and share the same cap when resuming. Cancelling a queued run removes it from the queue without starting or resuming it.
 
 Fresh queued runs do not survive a daemon restart and must be resubmitted. Recovered parked runs waiting for a slot remain recoverable across a clean shutdown. If the global configuration cannot be read, the daemon keeps the last successfully loaded cap. It is global-only: repository config cannot set it.
 
@@ -1027,7 +1027,7 @@ Caps how many runs may be executing their Test step at the same time across ever
 `0` disables the limit. A run that cannot get a slot waits and never fails for lack of one; its Test step shows `queued for a test slot` in `axi status` and the step log, with its place in the queue, how long it has waited, and each holder with how long it has held its slot. Time spent waiting does not count against the step's recorded duration, agent timeouts, or [`step_stall_timeout`](#step_stall_timeout): those clocks start when the slot is acquired.
 Runs that are waiting get a slot in the order they started waiting, except that [`reserved_slots`](#reserved_slots) can keep slots open for named repositories and put their runs first. A run holds a slot only while its Test step is executing: the slot is released when the step passes, fails, is aborted, or parks for a decision, so a run waiting on an approval holds none. Each fix round of the Test step takes a slot again, at the back of the queue, so a `fixing` Test step can show `queued for a test slot` too. Slots are held in the daemon's memory, so a daemon restart starts with every slot free.
 A same-run [`agent_crash_retries`](#agent_crash_retries) retry of the Test step stays inside the slot it already holds.
-It is separate from [`max_concurrent_runs`](#max_concurrent_runs), which admits whole runs and keeps a run's slot while it is parked at an approval gate; `test_slots` limits only the Test phase that is executing, so parked runs never hold back another run's tests.
+It is separate from [`max_concurrent_runs`](#max_concurrent_runs), which caps active runs across all steps (and also releases a run's slot while it is parked at an approval gate); `test_slots` limits only the Test phase that is executing, so parked runs never hold back another run's tests.
 It is global-only.
 
 ### test_slot_lock_dir

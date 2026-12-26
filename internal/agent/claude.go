@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,20 @@ var claudeResultGrace = 10 * time.Second
 // claudeAPIErrorMessageMaxRunes bounds the CLI's API error text in a step
 // failure message.
 const claudeAPIErrorMessageMaxRunes = 400
+
+// Claude environment guardrails for bounded fix-mode invocations.
+// review-fix disables background tasks and caps Bash command timeouts so the
+// fixer performs only a quick check (<= 2m) and leaves full suites to the
+// dedicated Test step. test-fix disables background tasks so the test fixer
+// cannot launch overlapping background test runs in the same worktree.
+const (
+	ClaudeDisableBackgroundTasksEnvVar = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
+	ClaudeBashDefaultTimeoutEnvVar     = "BASH_DEFAULT_TIMEOUT_MS"
+	ClaudeBashMaxTimeoutEnvVar         = "BASH_MAX_TIMEOUT_MS"
+
+	reviewFixBashDefaultTimeoutMS = 120000
+	reviewFixBashMaxTimeoutMS     = 180000
+)
 
 // claudeAPIError is the API error an invocation ended on, read from the
 // structured fields of the CLI's result event. The CLI writes that event once,
@@ -139,7 +154,7 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 	// bytes out of argv and lets Cmd own the bounded concurrent copy, including
 	// EOF, early-child-exit, cancellation, and WaitDelay cleanup paths.
 	cmd.Stdin = strings.NewReader(opts.Prompt)
-	cmd.Env = a.gitSafeEnv(opts.CWD, opts.Env)
+	cmd.Env = a.claudeEnv(opts)
 	shellenv.ConfigureShellCommand(cmd)
 
 	var stderrBuf []byte
@@ -241,6 +256,72 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 }
 
 func (a *claudeAgent) Close() error { return nil }
+
+func (a *claudeAgent) claudeEnv(opts RunOpts) []string {
+	env := a.gitSafeEnv(opts.CWD, opts.Env)
+	return applyClaudePurposeEnv(env, opts.Purpose)
+}
+
+// applyClaudePurposeEnv enforces purpose-scoped runtime guardrails on Claude
+// invocations without overwriting tighter user-configured timeout overrides.
+func applyClaudePurposeEnv(env []string, purpose string) []string {
+	switch purpose {
+	case "review-fix":
+		env = setOrReplaceEnv(env, ClaudeDisableBackgroundTasksEnvVar, "1")
+		var maxTimeout int
+		env, maxTimeout = capPositiveIntEnv(env, ClaudeBashMaxTimeoutEnvVar, reviewFixBashMaxTimeoutMS)
+		defaultCap := min(reviewFixBashDefaultTimeoutMS, maxTimeout)
+		env, _ = capPositiveIntEnv(env, ClaudeBashDefaultTimeoutEnvVar, defaultCap)
+	case "test-fix":
+		env = setOrReplaceEnv(env, ClaudeDisableBackgroundTasksEnvVar, "1")
+	}
+	return env
+}
+
+func envKeyMatches(entry, key string) bool {
+	k, _, ok := strings.Cut(entry, "=")
+	if !ok {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(k, key)
+	}
+	return k == key
+}
+
+func setOrReplaceEnv(env []string, key, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if envKeyMatches(entry, key) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, key+"="+value)
+}
+
+func capPositiveIntEnv(env []string, key string, capVal int) ([]string, int) {
+	found := false
+	current := 0
+	for _, entry := range env {
+		if !envKeyMatches(entry, key) {
+			continue
+		}
+		_, raw, _ := strings.Cut(entry, "=")
+		v, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err == nil && v > 0 {
+			found = true
+			current = v
+		} else {
+			found = false
+			current = 0
+		}
+	}
+	if found && current <= capVal {
+		return env, current
+	}
+	return setOrReplaceEnv(env, key, strconv.Itoa(capVal)), capVal
+}
 
 func claudeExitError(waitErr error, stderr string, apiErr *claudeAPIError, evidence string) error {
 	if apiErr == nil {

@@ -116,7 +116,7 @@ func TestReviewStep_FixPromptClosesTheInvariantAcrossSiblingSites(t *testing.T) 
 	}
 	applyFirst := strings.Index(fixPrompt, "Apply all the fixes you intend to make first")
 	trace := strings.Index(fixPrompt, fixerSelfTraceContract[0])
-	verify := strings.Index(fixPrompt, "After all fixes are applied, run one focused verification")
+	verify := strings.Index(fixPrompt, "After all fixes are applied, run at most one quick check")
 	if applyFirst < 0 || trace < 0 || verify < 0 || !(applyFirst < trace && trace < verify) {
 		t.Errorf("self-trace rule must sit between applying all fixes and the single verification (apply=%d trace=%d verify=%d):\n%s", applyFirst, trace, verify, fixPrompt)
 	}
@@ -164,12 +164,12 @@ func TestReviewStep_FixPromptSearchesSiblingsAndRerunsTouchedTests(t *testing.T)
 	}
 	fixPrompt := ag.calls[0].Prompt
 	sibling := "Before handing back, search the code for sibling sites of each finding's fault instead of relying on the sites you already know"
-	touched := "re-run every test that exercises code your fixes touched - the tests of each package or file you edited, and every test file you edited or added. If a re-run fails because of your fix, correct the fix and re-run those tests before handing back."
+	quickCheck := "run at most one quick check limited to your fixes (at most 2 minutes total): a fast compile/syntax check or a targeted single-file test for the new or edited assertions. If that quick check fails because of your fix, correct the fix and re-run only that quick check before handing back."
 	for _, want := range []string{
 		sibling,
 		"Fix every match in the changed area that has the same fault, with the same correction.",
 		"Do not edit a match outside the changed area that was already faulty before this change; name it in your summary instead.",
-		touched,
+		quickCheck,
 	} {
 		if !strings.Contains(fixPrompt, want) {
 			t.Errorf("review fix prompt missing finish-the-job rule %q:\n%s", want, fixPrompt)
@@ -177,12 +177,12 @@ func TestReviewStep_FixPromptSearchesSiblingsAndRerunsTouchedTests(t *testing.T)
 	}
 	trace := strings.Index(fixPrompt, fixerSelfTraceContract[0])
 	search := strings.Index(fixPrompt, sibling)
-	verify := strings.Index(fixPrompt, touched)
+	verify := strings.Index(fixPrompt, quickCheck)
 	if trace < 0 || search < 0 || verify < 0 || !(trace < search && search < verify) {
-		t.Errorf("sibling search must follow the self-trace and precede the touched-test re-run (trace=%d search=%d verify=%d)", trace, search, verify)
+		t.Errorf("sibling search must follow the self-trace and precede the quick check (trace=%d search=%d verify=%d)", trace, search, verify)
 	}
 	rereviewPrompt := ag.calls[1].Prompt
-	for _, fixerOnly := range []string{sibling, touched} {
+	for _, fixerOnly := range []string{sibling, quickCheck} {
 		if strings.Contains(rereviewPrompt, fixerOnly) {
 			t.Errorf("rereview prompt must not carry the fixer rule %q", fixerOnly)
 		}

@@ -144,6 +144,12 @@ type Executor struct {
 	gateReconcileInterval time.Duration
 	gateReconcileTimeout  time.Duration
 	onPRMerged            func(context.Context, string)
+	// OnGatePark is invoked when the run parks at an approval gate so the
+	// daemon can release its concurrency slot while it waits for an answer.
+	OnGatePark func(runID string)
+	// OnGateResume is invoked after a parked gate receives a non-terminal
+	// response so the run re-acquires a concurrency slot before continuing.
+	OnGateResume func(ctx context.Context, runID string) error
 	// ciObservationTransition wraps CI readiness and PR-state writes at a
 	// daemon-owned synchronization boundary. It is nil in standalone executor
 	// embeddings.
@@ -188,6 +194,19 @@ func (e *Executor) SetCIWake(fn func(runID string) <-chan struct{}) {
 
 func (e *Executor) SetHandoffPending(fn func(runID string) bool) {
 	e.handoffPending = fn
+}
+
+func (e *Executor) notifyGatePark(runID string) {
+	if e.OnGatePark != nil {
+		e.OnGatePark(runID)
+	}
+}
+
+func (e *Executor) notifyGateResume(ctx context.Context, runID string) error {
+	if e.OnGateResume != nil {
+		return e.OnGateResume(ctx, runID)
+	}
+	return nil
 }
 
 // SetForgeContext configures the immutable provider context used by every
@@ -967,8 +986,14 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		gate.stepResult.DurationMS,
 	)
 
+	e.notifyGatePark(run.ID)
+
 	response, reconciled, err := e.waitForApprovalOrReconcile(ctx, gate.step, reconcileCtx, gate.findings, false)
-	if errors.Is(err, ErrDaemonShutdown) {
+	var resumeErr error
+	if err == nil && (reconciled || response.action != types.ActionAbort) {
+		resumeErr = e.notifyGateResume(ctx, run.ID)
+	}
+	if errors.Is(err, ErrDaemonShutdown) || errors.Is(resumeErr, ErrDaemonShutdown) {
 		return ErrParkedAtShutdown
 	}
 	if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
@@ -980,6 +1005,13 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		}
 		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFailed), "", err.Error(), &duration)
 		return e.failRun(run, repo, fmt.Errorf("step %s: waiting for approval: %w", gate.step.Name(), err), ctx)
+	}
+	if resumeErr != nil {
+		if dbErr := e.db.FailStep(gate.stepResult.ID, resumeErr.Error(), duration); dbErr != nil {
+			slog.Warn("failed to mark recovered step as failed in db", "step", gate.step.Name(), "error", dbErr)
+		}
+		e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, gate.step.Name(), string(types.StepStatusFailed), "", resumeErr.Error(), &duration)
+		return e.failRun(run, repo, fmt.Errorf("step %s: waiting for execution slot: %w", gate.step.Name(), resumeErr), ctx)
 	}
 	if reconciled {
 		return completeReconciledGate()
@@ -2073,8 +2105,14 @@ rounds:
 			}
 			e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(approvalStatus), effectiveFindings, "", &executionMS)
 
+			e.notifyGatePark(run.ID)
+
 			response, reconciled, err := e.waitForApprovalOrReconcile(ctx, step, sctx, effectiveFindings, true)
-			if errors.Is(err, ErrDaemonShutdown) {
+			var resumeErr error
+			if err == nil && (reconciled || response.action != types.ActionAbort) {
+				resumeErr = e.notifyGateResume(ctx, run.ID)
+			}
+			if errors.Is(err, ErrDaemonShutdown) || errors.Is(resumeErr, ErrDaemonShutdown) {
 				return false, "", ErrParkedAtShutdown
 			}
 			if dbErr := e.db.CompleteRunAwaitingAgent(run.ID, time.Since(parkStart).Milliseconds()); dbErr != nil {
@@ -2086,6 +2124,13 @@ rounds:
 				}
 				e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusFailed), "", err.Error(), &executionMS)
 				return false, "", fmt.Errorf("step %s: waiting for approval: %w", stepName, err)
+			}
+			if resumeErr != nil {
+				if dbErr := e.db.FailStep(sr.ID, resumeErr.Error(), executionMS); dbErr != nil {
+					slog.Warn("failed to mark step as failed in db", "step", stepName, "error", dbErr)
+				}
+				e.emitStepEventWithFindingsAndError(ipc.EventStepCompleted, run, repo, stepName, string(types.StepStatusFailed), "", resumeErr.Error(), &executionMS)
+				return false, "", fmt.Errorf("step %s: waiting for execution slot: %w", stepName, resumeErr)
 			}
 			if reconciled {
 				phaseStart = time.Now()

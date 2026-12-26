@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
@@ -151,4 +152,39 @@ func TestConfiguredCommandHeartbeat_NoOpWithoutStepIdentity(t *testing.T) {
 	stop := startConfiguredCommandHeartbeat(&pipeline.StepContext{}, "true", time.Millisecond)
 	time.Sleep(20 * time.Millisecond)
 	stop()
+}
+
+// Configured commands (including commands.test) must receive NO_MISTAKES_GATE=1
+// so repository test runners recognize they are already running inside a gate
+// slot and do not double-queue behind a local test-slot wrapper.
+func TestCommandEnvironment_ExportsNoMistakesGate(t *testing.T) {
+	t.Setenv(agent.GateRoleEnvVar, "0")
+
+	sctx := &pipeline.StepContext{
+		Ctx:     context.Background(),
+		WorkDir: t.TempDir(),
+		Config:  &config.Config{},
+	}
+	env := commandEnvironment(sctx)
+	got, ok := envValue(env, agent.GateRoleEnvVar)
+	if !ok || got != "1" {
+		t.Fatalf("commandEnvironment %s = %q (ok=%v), want 1", agent.GateRoleEnvVar, got, ok)
+	}
+
+	// Even if sctx.Env attempts to set a different value, NO_MISTAKES_GATE=1 wins.
+	sctx.Env = []string{agent.GateRoleEnvVar + "=0"}
+	env = commandEnvironment(sctx)
+	got, ok = envValue(env, agent.GateRoleEnvVar)
+	if !ok || got != "1" {
+		t.Fatalf("commandEnvironment with sctx.Env override %s = %q (ok=%v), want 1", agent.GateRoleEnvVar, got, ok)
+	}
+
+	// Verify a configured test command observes NO_MISTAKES_GATE=1 at runtime.
+	out, exitCode, err := executeRepositoryCommand(sctx, "test", "printf %s \"$NO_MISTAKES_GATE\"")
+	if err != nil {
+		t.Fatalf("executeRepositoryCommand: %v", err)
+	}
+	if exitCode != 0 || strings.TrimSpace(out) != "1" {
+		t.Fatalf("commands.test observed NO_MISTAKES_GATE=%q (exit %d), want \"1\" (exit 0)", out, exitCode)
+	}
 }

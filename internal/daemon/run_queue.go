@@ -33,12 +33,108 @@ type queuedRun struct {
 	spawn     func()
 }
 
+type resumeWaiter struct {
+	runID  string
+	remote string
+	ready  chan struct{}
+}
+
+// activeSlotCountLocked returns the number of runs currently occupying an
+// execution slot: active executors that are not parked at an approval gate.
+// Callers must hold m.mu.
+func (m *RunManager) activeSlotCountLocked() int {
+	active := 0
+	for runID := range m.executors {
+		if !m.parkedRuns[runID] {
+			active++
+		}
+	}
+	return active
+}
+
+// activeRemotesLocked counts active (non-parked) executors by normalized
+// upstream remote for slot reservation checks. Callers must hold m.mu.
+func (m *RunManager) activeRemotesLocked() map[string]int {
+	active := make(map[string]int)
+	for runID := range m.executors {
+		if m.parkedRuns[runID] {
+			continue
+		}
+		active[m.runRemotes[runID]]++
+	}
+	return active
+}
+
+// removeResumeWaiterLocked removes any pending resume waiter for runID.
+// Callers must hold m.mu.
+func (m *RunManager) removeResumeWaiterLocked(runID string) {
+	kept := m.resumeQueue[:0]
+	for _, w := range m.resumeQueue {
+		if w.runID != runID {
+			kept = append(kept, w)
+		}
+	}
+	for i := len(kept); i < len(m.resumeQueue); i++ {
+		m.resumeQueue[i] = nil
+	}
+	m.resumeQueue = kept
+}
+
+// onRunParked releases runID's concurrency slot while its executor waits at an
+// approval gate, keeping the executor registered so gate responses, answers,
+// cancellation, and worktree custody continue to work unchanged.
+func (m *RunManager) onRunParked(runID string) {
+	m.mu.Lock()
+	if _, ok := m.executors[runID]; !ok {
+		m.mu.Unlock()
+		return
+	}
+	m.parkedRuns[runID] = true
+	m.mu.Unlock()
+	m.pumpQueue()
+}
+
+// onRunResuming re-acquires a concurrency slot for a parked run after its gate
+// has been answered. Resumed runs wait on resumeQueue ahead of newly submitted
+// runs in runQueue so they never starve behind new arrivals.
+func (m *RunManager) onRunResuming(ctx context.Context, runID string) error {
+	m.mu.Lock()
+	if !m.parkedRuns[runID] {
+		m.mu.Unlock()
+		return nil
+	}
+	waiter := &resumeWaiter{
+		runID:  runID,
+		remote: m.runRemotes[runID],
+		ready:  make(chan struct{}),
+	}
+	m.resumeQueue = append(m.resumeQueue, waiter)
+	m.mu.Unlock()
+
+	m.pumpQueue()
+
+	select {
+	case <-waiter.ready:
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return nil
+	case <-ctx.Done():
+		m.mu.Lock()
+		if idx := slices.Index(m.resumeQueue, waiter); idx >= 0 {
+			m.resumeQueue = slices.Delete(m.resumeQueue, idx, idx+1)
+		}
+		m.mu.Unlock()
+		return context.Cause(ctx)
+	}
+}
+
 // slotFreeLocked reports whether a new execution may start under the given
 // cap. A non-positive cap means unlimited. Callers must hold m.mu: the
-// executors count and the queue change only under it, so check-and-register
-// stays atomic.
+// executors count, parked set, and queues change only under it, so
+// check-and-register stays atomic.
 func (m *RunManager) slotFreeLocked(maxConc int) bool {
-	return maxConc <= 0 || len(m.executors) < maxConc
+	return maxConc <= 0 || m.activeSlotCountLocked() < maxConc
 }
 
 // defaultHostPollInterval is how often a run held back for host headroom, or
@@ -209,13 +305,28 @@ func (m *RunManager) nextRecoveredLocked(maxConc int) int {
 	return m.nextReservedLocked(maxConc, func(qe queuedRun) bool { return qe.recovered != nil })
 }
 
+// nextResumeLocked returns the index in resumeQueue to wake next, or -1 when
+// none may take a slot. Callers must hold m.mu and have checked that a slot is
+// free.
+func (m *RunManager) nextResumeLocked(maxConc int) int {
+	if maxConc <= 0 {
+		return 0
+	}
+	if len(m.reservedSlots) > 0 {
+		active := m.activeRemotesLocked()
+		waiters := make([]slotreserve.Waiter, len(m.resumeQueue))
+		for i, w := range m.resumeQueue {
+			waiters[i] = slotreserve.Waiter{Remote: w.remote, Ready: true}
+		}
+		return slotreserve.Next(maxConc, m.activeSlotCountLocked(), m.reservedSlots, active, waiters)
+	}
+	return 0
+}
+
 // nextReservedLocked applies the slot reservations to the queued runs that
 // consider accepts.
 func (m *RunManager) nextReservedLocked(maxConc int, consider func(queuedRun) bool) int {
-	active := make(map[string]int)
-	for runID := range m.executors {
-		active[m.runRemotes[runID]]++
-	}
+	active := m.activeRemotesLocked()
 	var waiters []slotreserve.Waiter
 	var indexes []int
 	for i, qe := range m.runQueue {
@@ -224,7 +335,7 @@ func (m *RunManager) nextReservedLocked(maxConc int, consider func(queuedRun) bo
 			indexes = append(indexes, i)
 		}
 	}
-	next := slotreserve.Next(maxConc, len(m.executors), m.reservedSlots, active, waiters)
+	next := slotreserve.Next(maxConc, m.activeSlotCountLocked(), m.reservedSlots, active, waiters)
 	if next < 0 {
 		return -1
 	}
@@ -235,6 +346,23 @@ func (m *RunManager) pumpQueue() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	maxConc := m.executionCapLocked()
+	// Drain answered (resuming) runs first so they resume ahead of newly
+	// submitted runs and are exempt from host-headroom deferral, just like
+	// recovered runs.
+	for !m.shuttingDown.Load() && len(m.resumeQueue) > 0 && m.slotFreeLocked(maxConc) {
+		i := m.nextResumeLocked(maxConc)
+		if i < 0 {
+			if maxConc > 0 && len(m.reservedSlots) > 0 {
+				m.retryQueueLocked()
+			}
+			break
+		}
+		waiter := m.resumeQueue[i]
+		m.resumeQueue = slices.Delete(m.resumeQueue, i, i+1)
+		delete(m.parkedRuns, waiter.runID)
+		close(waiter.ready)
+		slog.Info("resuming answered run", "run_id", waiter.runID)
+	}
 	for !m.shuttingDown.Load() && len(m.runQueue) > 0 && m.slotFreeLocked(maxConc) {
 		i := m.nextQueuedLocked(maxConc)
 		if i < 0 {
