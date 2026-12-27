@@ -107,7 +107,8 @@ func TestRunAgent_HelperStartedBeforeTheLastOutputDoesNotHeartbeat(t *testing.T)
 
 	got := runAgentForHeartbeat(t, func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 		// Report the launch only once the helper runs, so the child sample
-		// taken at launch already holds it (see
+		// taken at launch already holds it, and stay quiet long enough for a
+		// loaded host to complete that sample before the output (see
 		// TestRunAgent_HelperStartedBeforeTheLastOutputDoesNotExtendTheBudget).
 		report := opts.OnLifecycle
 		var launch agent.LifecycleEvent
@@ -119,10 +120,10 @@ func TestRunAgent_HelperStartedBeforeTheLastOutputDoesNotHeartbeat(t *testing.T)
 			}
 			report(event)
 		}
-		return runLaunchedShell(ctx, held, "sleep 2.5 & echo ready; read go; wait", func(started, ready func()) {
+		return runLaunchedShell(ctx, held, "sleep 3.5 & echo ready; read go; wait", func(started, ready func()) {
 			ready()
 			report(launch)
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(1200 * time.Millisecond)
 			opts.OnChunk("thinking\n")
 			started()
 		})

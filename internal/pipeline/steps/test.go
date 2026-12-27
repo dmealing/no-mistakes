@@ -285,45 +285,55 @@ Previous test findings to address:
 	// rules still compare the two rather than assume it.
 	var baselineHead string
 	if testCmd != "" || len(sctx.Config.CommandOverrides["test"].Additional) > 0 {
-		if err := ensurePrepared(sctx, s.Name()); err != nil {
-			return nil, fmt.Errorf("prepare test dependencies: %w", err)
-		}
-		declareStepCommandOverrides(sctx, "test")
-		if testCmd != "" {
-			sctx.Log(fmt.Sprintf("running tests: %s", testCmd))
-		}
-		baselineHead = sctx.Run.HeadSHA
-		baseline, err := runTestBaseline(sctx, testCmd, baseSHA)
-		if err != nil {
-			return nil, err
-		}
-		// test.retry_on_failure re-runs the suite once on the unchanged head,
-		// and only when every failure is an infrastructure or signal exit
-		// (timeout, SIGABRT, SIGKILL, SIGTERM). An ordinary test failure is a
-		// result, never retried: a flaky test is fixed, not re-rolled.
-		if sctx.Config.Test.RetryOnFailure > 0 && baseline.retryable() {
-			first := baseline.exitCode
-			sctx.Log(fmt.Sprintf("configured test command failed with infrastructure or signal exit code %d; retrying once on the unchanged head (test.retry_on_failure)", first))
-			retried, err := runTestBaseline(sctx, testCmd, baseSHA)
+		if priorRound, cachedResults, ok := reusablePassingTestBaseline(sctx, testCmd, startHead, repairCut); ok {
+			sctx.Log(fmt.Sprintf("skipping configured test command: HEAD %s already passed in round %d with clean working tree", shortObjectID(sctx.Run.HeadSHA), priorRound))
+			baselineHead = sctx.Run.HeadSHA
+			baselineResults = cachedResults
+			baselineExitCode = 0
+			for _, result := range baselineResults {
+				tested = append(tested, result.Command)
+			}
+		} else {
+			if err := ensurePrepared(sctx, s.Name()); err != nil {
+				return nil, fmt.Errorf("prepare test dependencies: %w", err)
+			}
+			declareStepCommandOverrides(sctx, "test")
+			if testCmd != "" {
+				sctx.Log(fmt.Sprintf("running tests: %s", testCmd))
+			}
+			baselineHead = sctx.Run.HeadSHA
+			baseline, err := runTestBaseline(sctx, testCmd, baseSHA)
 			if err != nil {
 				return nil, err
 			}
-			if retried.exitCode == 0 {
-				baselineNotes = append(baselineNotes, Finding{
-					Severity:    types.FindingSeverityInfo,
-					Action:      types.ActionNoOp,
-					Description: fmt.Sprintf("configured test command failed with infrastructure or signal exit code %d on its first run and passed when retried once on the unchanged head (test.retry_on_failure)", first),
-				})
+			// test.retry_on_failure re-runs the suite once on the unchanged head,
+			// and only when every failure is an infrastructure or signal exit
+			// (timeout, SIGABRT, SIGKILL, SIGTERM). An ordinary test failure is a
+			// result, never retried: a flaky test is fixed, not re-rolled.
+			if sctx.Config.Test.RetryOnFailure > 0 && baseline.retryable() {
+				first := baseline.exitCode
+				sctx.Log(fmt.Sprintf("configured test command failed with infrastructure or signal exit code %d; retrying once on the unchanged head (test.retry_on_failure)", first))
+				retried, err := runTestBaseline(sctx, testCmd, baseSHA)
+				if err != nil {
+					return nil, err
+				}
+				if retried.exitCode == 0 {
+					baselineNotes = append(baselineNotes, Finding{
+						Severity:    types.FindingSeverityInfo,
+						Action:      types.ActionNoOp,
+						Description: fmt.Sprintf("configured test command failed with infrastructure or signal exit code %d on its first run and passed when retried once on the unchanged head (test.retry_on_failure)", first),
+					})
+				}
+				baseline = retried
 			}
-			baseline = retried
-		}
-		baselineResults = baseline.results
-		baselineFindings = baseline.findings
-		baselineSummary = baseline.summary
-		baselineExitCode = baseline.exitCode
-		attributionSection = baseline.attribution
-		for _, result := range baselineResults {
-			tested = append(tested, result.Command)
+			baselineResults = baseline.results
+			baselineFindings = baseline.findings
+			baselineSummary = baseline.summary
+			baselineExitCode = baseline.exitCode
+			attributionSection = baseline.attribution
+			for _, result := range baselineResults {
+				tested = append(tested, result.Command)
+			}
 		}
 	}
 	if repairCut != nil {
@@ -337,7 +347,7 @@ Previous test findings to address:
 			Tested:        tested,
 			TestedHeadSHA: sctx.Run.HeadSHA,
 		}
-		findings.Items = unselectedTestFindings(sctx, nil)
+		findings.Items = unselectedTestFindings(sctx, nil, true)
 		needsApproval := hasBlockingFindings(findings.Items)
 		findings.Items = append(findings.Items, baselineNotes...)
 		for _, f := range newTestsFromFix {
@@ -550,7 +560,7 @@ Rules:
 			baselineNotes = append(baselineNotes, Finding{
 				Severity:    types.FindingSeverityInfo,
 				Action:      types.ActionNoOp,
-				Description: fmt.Sprintf("configured test command failed (exit code %d) before the evidence turn's changes and passed when re-run on the committed head", baselineExitCode),
+				Description: fmt.Sprintf("configured test command failed (exit code %d) %s", baselineExitCode, evidenceCommitBaselineRerunNoteSuffix),
 			})
 		}
 		baselineFindings = rerun.findings
@@ -563,7 +573,8 @@ Rules:
 	}
 
 	// Carried findings join first, so a blocking one counts below.
-	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items)...)
+	baselinePassed := len(baselineResults) > 0 && baselineExitCode == 0
+	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items, baselinePassed)...)
 	// test.inconclusive_policy: warn lets an inconclusive verdict complete as
 	// a note, but only when the configured suite ran and passed
 	// and nothing else is wrong: no failed scenario and no blocking finding.
@@ -1096,6 +1107,180 @@ func answeredTestGate(sctx *pipeline.StepContext) Findings {
 	return carried
 }
 
+// reusablePassingTestBaseline reports whether a fix round that changed nothing
+// can reuse a prior round's passing configured test baseline instead of
+// re-executing commands.test on the identical clean commit.
+//
+// It returns true only when every safety condition holds:
+//   - this is a completed fix round (sctx.Fixing && repairCut == nil) with a
+//     configured test command (testCmd != "");
+//   - HEAD did not move during the fix round (sctx.Run.HeadSHA == startHead
+//     and matches live `git rev-parse HEAD`);
+//   - the working tree is clean (`git status --porcelain` is empty);
+//   - a prior round of this step in this run recorded TestedHeadSHA == HEAD,
+//     ran the exact same configured command (and any machine-local additional
+//     checks), and passed without any subsequent test-command failure.
+//
+// Any error reading git state or round history fails closed so the configured
+// test command still runs.
+func reusablePassingTestBaseline(sctx *pipeline.StepContext, testCmd, startHead string, repairCut error) (int, []checkResult, bool) {
+	if sctx == nil || !sctx.Fixing || repairCut != nil || testCmd == "" {
+		return 0, nil, false
+	}
+	headSHA := strings.TrimSpace(sctx.Run.HeadSHA)
+	if headSHA == "" || headSHA != strings.TrimSpace(startHead) {
+		return 0, nil, false
+	}
+	liveHead, err := stepGitHeadSHA(sctx)
+	if err != nil || liveHead != headSHA {
+		return 0, nil, false
+	}
+	status, err := stepGitRunRaw(sctx, "status", "--porcelain")
+	if err != nil || strings.TrimSpace(status) != "" {
+		return 0, nil, false
+	}
+	if sctx.DB == nil || sctx.StepResultID == "" {
+		return 0, nil, false
+	}
+	rounds, err := sctx.DB.GetRoundsByStep(sctx.StepResultID)
+	if err != nil || len(rounds) == 0 {
+		return 0, nil, false
+	}
+
+	checks := []checkResult{{Command: testCmd, ExitCode: 0}}
+	for _, additional := range sctx.Config.CommandOverrides["test"].Additional {
+		checks = append(checks, checkResult{Command: additional, Local: true, ExitCode: 0})
+	}
+
+	for i := len(rounds) - 1; i >= 0; i-- {
+		r := rounds[i]
+		if r == nil || r.FindingsJSON == nil || strings.TrimSpace(*r.FindingsJSON) == "" {
+			continue
+		}
+		recorded, err := types.ParseFindingsJSON(*r.FindingsJSON)
+		if err != nil {
+			return 0, nil, false
+		}
+		// Never reach back past a more recent configured-test failure.
+		if hasTestCommandFailure(recorded.Items) {
+			return 0, nil, false
+		}
+		// A budget-cut park copies TestedHeadSHA from an earlier gate and does
+		// not itself prove a fresh passing baseline.
+		if hasTestBudgetCut(recorded.Items) {
+			continue
+		}
+		// When baseline failed before an evidence-turn commit and only passed
+		// on re-run after that commit, TestedHeadSHA names the pre-commit head
+		// where the command failed.
+		if hasEvidenceCommitBaselineRerunNote(recorded.Items) {
+			continue
+		}
+		if strings.TrimSpace(recorded.TestedHeadSHA) != headSHA {
+			continue
+		}
+		if !testedIncludesAllChecks(recorded.Tested, checks) {
+			continue
+		}
+		return r.Round, checks, true
+	}
+	return 0, nil, false
+}
+
+const evidenceCommitBaselineRerunNoteSuffix = "before the evidence turn's changes and passed when re-run on the committed head"
+
+func hasTestCommandFailure(items []Finding) bool {
+	for _, item := range items {
+		if item.Category == types.FindingCategoryTestCommand {
+			return true
+		}
+	}
+	return false
+}
+
+func rawFindingsHasTestCommandFailure(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	findings, err := types.ParseFindingsJSON(raw)
+	if err != nil {
+		return false
+	}
+	return hasTestCommandFailure(findings.Items)
+}
+
+func hasTestBudgetCut(items []Finding) bool {
+	for _, item := range items {
+		if slices.Contains(testBudgetCutIDs, item.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEvidenceCommitBaselineRerunNote(items []Finding) bool {
+	for _, item := range items {
+		if item.Severity == types.FindingSeverityInfo &&
+			item.Action == types.ActionNoOp &&
+			strings.Contains(item.Description, evidenceCommitBaselineRerunNoteSuffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func testedIncludesAllChecks(tested []string, checks []checkResult) bool {
+	for _, check := range checks {
+		if !slices.Contains(tested, check.Command) {
+			return false
+		}
+	}
+	return true
+}
+
+func loadStepRoundFindings(sctx *pipeline.StepContext) []types.Findings {
+	if sctx == nil || sctx.DB == nil || sctx.StepResultID == "" {
+		return nil
+	}
+	rounds, err := sctx.DB.GetRoundsByStep(sctx.StepResultID)
+	if err != nil || len(rounds) == 0 {
+		return nil
+	}
+	parsed := make([]types.Findings, 0, len(rounds))
+	for _, r := range rounds {
+		if r == nil || r.FindingsJSON == nil || strings.TrimSpace(*r.FindingsJSON) == "" {
+			continue
+		}
+		f, err := types.ParseFindingsJSON(*r.FindingsJSON)
+		if err != nil {
+			continue
+		}
+		parsed = append(parsed, f)
+	}
+	return parsed
+}
+
+// originatedInFailedBaselineRound reports whether a deferred finding originated
+// in a prior round whose configured test command failed. When step rounds are
+// persisted in the DB, the earliest round that reported the finding determines
+// its origin so an ask-user finding raised on an already-passing baseline
+// survives even if a later fix round briefly broke commands.test. When no round
+// history is recorded (for example in direct unit tests), it falls back to
+// whether the preceding round's findings carried a test-command failure.
+func originatedInFailedBaselineRound(item Finding, priorRounds []types.Findings, fallbackFailedBaseline bool) bool {
+	if len(priorRounds) == 0 {
+		return fallbackFailedBaseline
+	}
+	for _, round := range priorRounds {
+		if slices.ContainsFunc(round.Items, func(reported Finding) bool {
+			return pipeline.SameFinding(reported, item) && reported.ActionOrDefault() == item.ActionOrDefault()
+		}) {
+			return hasTestCommandFailure(round.Items)
+		}
+	}
+	return hasTestCommandFailure(priorRounds[len(priorRounds)-1].Items)
+}
+
 // unselectedTestFindings returns the ask-user or blocking findings an earlier
 // round deferred when the automatic fix loop started this round. They can
 // record what an earlier turn observed - a write outside the workspace, say -
@@ -1104,7 +1289,15 @@ func answeredTestGate(sctx *pipeline.StepContext) Findings {
 // because this execution derives them again. A re-report replaces a deferred
 // finding only when SameFinding and the effective action both match: matching
 // content alone could erase an undecided ask-user finding after an action change.
-func unselectedTestFindings(sctx *pipeline.StepContext, current []Finding) []Finding {
+//
+// When baselinePassed is true (a configured test command ran and passed in
+// this round), stale ask-user findings that originated in a prior round whose
+// configured test command failed are NOT carried forward: those questions were
+// raised about a broken baseline that has since transitioned to passing, so
+// carrying them would park a green build. Non-ask-user observations (such as an
+// isolation-breach error), ask-user findings from an already-passing baseline
+// round, and every finding produced by the current round are still preserved.
+func unselectedTestFindings(sctx *pipeline.StepContext, current []Finding, baselinePassed bool) []Finding {
 	if !sctx.AutoFixRound {
 		return nil
 	}
@@ -1114,12 +1307,25 @@ func unselectedTestFindings(sctx *pipeline.StepContext, current []Finding) []Fin
 	if err != nil {
 		return nil
 	}
+	var priorRounds []types.Findings
+	var fallbackFailedBaseline bool
+	if baselinePassed {
+		priorRounds = loadStepRoundFindings(sctx)
+		if len(priorRounds) == 0 {
+			fallbackFailedBaseline = rawFindingsHasTestCommandFailure(sctx.PreviousFindings) ||
+				rawFindingsHasTestCommandFailure(sctx.DeferredFindings)
+		}
+	}
 	var carried []Finding
 	for _, item := range deferred.Items {
 		if slices.Contains(testBudgetCutIDs, item.ID) || item.Category == types.FindingCategoryTestCommand || item.Category == types.FindingCategoryTestVerdict {
 			continue
 		}
 		if item.ActionOrDefault() != types.ActionAskUser && item.Severity != types.FindingSeverityError && item.Severity != types.FindingSeverityWarning {
+			continue
+		}
+		if baselinePassed && item.ActionOrDefault() == types.ActionAskUser &&
+			originatedInFailedBaselineRound(item, priorRounds, fallbackFailedBaseline) {
 			continue
 		}
 		if slices.ContainsFunc(current, func(reported Finding) bool {
