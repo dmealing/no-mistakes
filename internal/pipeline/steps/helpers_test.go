@@ -52,12 +52,66 @@ func gitCmd(t *testing.T, dir string, args ...string) string {
 		"GIT_AUTHOR_EMAIL=test@test.com",
 		"GIT_COMMITTER_NAME=test",
 		"GIT_COMMITTER_EMAIL=test@test.com",
+		// The non-interactive git overrides production applies (git.
+		// NonInteractiveEnvFrom). Git resolves the commit editor from
+		// GIT_EDITOR before -c core.editor=true, so an ambient GIT_EDITOR
+		// breaks `rebase --continue` fixtures even though they pass that
+		// flag. Appended last so they win over any ambient value.
+		"GIT_EDITOR=true",
+		"GIT_SEQUENCE_EDITOR=true",
+		"GIT_TERMINAL_PROMPT=0",
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// TestGitCmd_RebaseContinueIgnoresAmbientEditor locks in that gitCmd's
+// non-interactive overrides beat an ambient GIT_EDITOR/GIT_SEQUENCE_EDITOR:
+// git resolves the editor from GIT_EDITOR before -c core.editor=true, so an
+// ambient GIT_EDITOR=false used to fail every `rebase --continue` fixture
+// (TestCIStep_ProtectedPathRetryUsesPersistedRepair,
+// TestRebaseStep_RerereAutoupdateStillReportsConflict) with "there was a
+// problem with the editor 'false'".
+func TestGitCmd_RebaseContinueIgnoresAmbientEditor(t *testing.T) {
+	t.Setenv("GIT_EDITOR", "false")
+	t.Setenv("GIT_SEQUENCE_EDITOR", "false")
+
+	dir, _, _ := setupGitRepo(t)
+	// Diverge main and feature on the same file so rebasing feature onto
+	// main stops at a conflict, then resolve it and continue.
+	gitCmd(t, dir, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("main change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", "base.txt")
+	gitCmd(t, dir, "commit", "-m", "advance main")
+	gitCmd(t, dir, "checkout", "feature")
+	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("feature change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", "base.txt")
+	gitCmd(t, dir, "commit", "-m", "diverge base")
+
+	cmd := exec.Command("git", "rebase", "main")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("conflicting rebase must stop at the conflict, got: %s", out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("resolved\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", "base.txt")
+	gitCmd(t, dir, "-c", "core.editor=true", "rebase", "--continue")
+
+	if got := lastCommitMessage(t, dir); got != "diverge base" {
+		t.Fatalf("rebase --continue did not keep the replayed commit message: %q", got)
+	}
+	if got := gitStatusPorcelain(t, dir); got != "" {
+		t.Fatalf("rebase left the worktree dirty: %q", got)
+	}
 }
 
 func gitStatusPorcelain(t *testing.T, dir string) string {
