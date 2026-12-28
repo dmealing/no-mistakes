@@ -89,22 +89,29 @@ const RunDeadReasonPrefix = "dead run: "
 type StepName string
 
 const (
-	StepIntent   StepName = "intent"
-	StepRebase   StepName = "rebase"
-	StepReview   StepName = "review"
-	StepTest     StepName = "test"
-	StepDocument StepName = "document"
-	StepLint     StepName = "lint"
-	StepPush     StepName = "push"
-	StepPR       StepName = "pr"
-	StepCI       StepName = "ci"
+	StepIntent    StepName = "intent"
+	StepRebase    StepName = "rebase"
+	StepQuickTest StepName = "quick_test"
+	StepReview    StepName = "review"
+	StepTest      StepName = "test"
+	StepDocument  StepName = "document"
+	StepLint      StepName = "lint"
+	StepPush      StepName = "push"
+	StepPR        StepName = "pr"
+	StepCI        StepName = "ci"
 )
 
-func normalizeStepName(s StepName) StepName {
-	if s == "babysit" {
+// NormalizeStepName maps historical or hyphenated step aliases to their
+// canonical StepName.
+func NormalizeStepName(s StepName) StepName {
+	switch s {
+	case "babysit":
 		return StepCI
+	case "quick-test":
+		return StepQuickTest
+	default:
+		return s
 	}
-	return s
 }
 
 func (s *StepName) UnmarshalJSON(data []byte) error {
@@ -112,17 +119,17 @@ func (s *StepName) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	*s = normalizeStepName(StepName(raw))
+	*s = NormalizeStepName(StepName(raw))
 	return nil
 }
 
 func (s *StepName) Scan(src any) error {
 	switch v := src.(type) {
 	case string:
-		*s = normalizeStepName(StepName(v))
+		*s = NormalizeStepName(StepName(v))
 		return nil
 	case []byte:
-		*s = normalizeStepName(StepName(v))
+		*s = NormalizeStepName(StepName(v))
 		return nil
 	case nil:
 		*s = ""
@@ -148,20 +155,22 @@ func (s StepName) Order() int {
 		return 1
 	case StepRebase:
 		return 2
-	case StepReview:
+	case StepQuickTest:
 		return 3
-	case StepTest:
+	case StepReview:
 		return 4
-	case StepDocument:
+	case StepTest:
 		return 5
-	case StepLint:
+	case StepDocument:
 		return 6
-	case StepPush:
+	case StepLint:
 		return 7
-	case StepPR:
+	case StepPush:
 		return 8
-	case StepCI:
+	case StepPR:
 		return 9
+	case StepCI:
+		return 10
 	default:
 		return 0
 	}
@@ -169,7 +178,7 @@ func (s StepName) Order() int {
 
 // AllSteps returns all core pipeline steps in execution order.
 func AllSteps() []StepName {
-	return []StepName{StepIntent, StepRebase, StepReview, StepTest, StepDocument, StepLint, StepPush, StepPR, StepCI}
+	return []StepName{StepIntent, StepRebase, StepQuickTest, StepReview, StepTest, StepDocument, StepLint, StepPush, StepPR, StepCI}
 }
 
 func (s StepName) IsCustomGateAnchor() bool {

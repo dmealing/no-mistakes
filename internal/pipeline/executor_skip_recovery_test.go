@@ -192,9 +192,9 @@ func TestExecutor_RequestedSkipsSurviveParkAndRecovery(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					want := "intent\nrebase\nreview\ntest\ndocument\nlint\npush\npr\nci\n"
+					want := "intent\nrebase\nquick_test\nreview\ntest\ndocument\nlint\npush\npr\nci\n"
 					if skipped {
-						want = "intent\nreview\ntest\ndocument\nlint\n"
+						want = "intent\nquick_test\nreview\ntest\ndocument\nlint\n"
 					}
 					if string(calls) != want {
 						t.Fatalf("executed steps = %q, want %q", calls, want)

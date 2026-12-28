@@ -8,12 +8,12 @@ Per-repo configuration lives in `.no-mistakes.yaml` at the root of your reposito
 :::caution[Security: gate-control fields are read from the default branch]
 `commands.*` and `gates[].command` execute arbitrary shell on the daemon host via `sh -c` / `cmd.exe /c`, and `agent` selects which process launches there (including ordered fallback lists, ACP aliases such as `cursor` and `devin`, and `acp:` targets) with the maintainer's credentials.
 To prevent a supply-chain attack where a contributor lands a hostile value on a gated branch, the daemon always reads **`commands` and `agent` from your default branch** (e.g. `origin/main`), never from the pushed SHA, and reads them at the exact commit a fresh fetch resolved (so a stale `origin/<default>` ref cannot serve a value the live default branch removed).
-The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `rebase.strategy`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.live_evidence`, `test.allow_approve_over_failure`, `test.inconclusive_policy`, `test.retry_on_failure`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, and `pr.appendix` only from that trusted copy.
+The daemon also reads `document.instructions`, `review.conversation`, `review.path_instructions`, `review.agent_timeout`, `review.max_fix_rounds`, `gates`, `auto_fix.gates`, `protected_paths`, `disable_project_settings`, `no_ci`, `ci.rerun_transient`, `ci.revalidate_repairs`, `ci.required_reviews`, `ci.review_bot_comments`, `ci.rebase_behind`, `ci.carry_review_on_replay`, `ci.release_after_checks_pass`, `ci.instructions`, `rebase.strategy`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.live_evidence`, `test.allow_approve_over_failure`, `test.inconclusive_policy`, `test.retry_on_failure`, `test.quick_test`, `test.evidence.branch`, `intent.check`, `pr.template`, `pr.publish_intent`, `pr.intent`, and `pr.appendix` only from that trusted copy.
 `pr.base_branch` is trusted-default-branch-only as well, but unlike those fields it follows the same `allow_repo_commands: true` opt-in exception as `commands`/`agent` (see [`pr.base_branch`](#prbase_branch) below).
 If the default branch cannot be fetched and resolved to a readable commit, or its present `.no-mistakes.yaml` cannot be read and parsed, the run aborts before launching an agent. The pre-admission `intent.check` fetch is the exception: if that fetch fails, intent checks are unavailable/off for that launch, a warning is logged, and the same failed result is reused by trusted-config loading without retrying.
 A readable default-branch tree with no `.no-mistakes.yaml` is valid and uses defaults.
 Commit the gate-control settings you want to your default branch.
-Non-executing fields (`ignore_patterns`, core-step `auto_fix`, `commit`, intent extraction settings, `test`, `pr.title_format`, and `providers`) are still read from the pushed branch, except `intent.check`, `pr.intent`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.live_evidence`, `test.allow_approve_over_failure`, `test.inconclusive_policy`, `test.retry_on_failure`, and `test.evidence.branch`.
+Non-executing fields (`ignore_patterns`, core-step `auto_fix`, `commit`, intent extraction settings, `test`, `pr.title_format`, and `providers`) are still read from the pushed branch, except `intent.check`, `pr.intent`, `test.prepare`, `test.base_attribution`, `test.instructions`, `test.live_evidence`, `test.allow_approve_over_failure`, `test.inconclusive_policy`, `test.retry_on_failure`, `test.quick_test`, and `test.evidence.branch`.
 
 If you genuinely want per-branch `commands` and `agent` (for example, a single-developer repo where you trust your own feature branches), opt in with [`allow_repo_commands: true`](#allow_repo_commands) in this same file on your default branch. This re-enables the previous behavior with eyes open. The switch is read only from the trusted default-branch copy, so a contributor cannot self-enable it from a pushed branch.
 :::
@@ -395,6 +395,21 @@ A non-zero exit or launch failure fails that step before its command runs.
 Use this for deterministic dependency materialization such as `npm ci --prefer-offline`. The run worktree starts with tracked files only, so ignored dependency directories such as `node_modules` are otherwise absent. no-mistakes keeps ignored files produced by preparation, and keeps any submodule it checks out at the commit the superproject records, while removing its tracked, ordinary untracked, and nested-repository mutations before continuing; a submodule commit the command moved to is reset to the recorded commit. Earlier pending tracked and ordinary untracked pipeline changes are restored exactly, so preparation can run before a later configured command without admitting setup artifacts into a fix commit.
 
 Like every `commands.*` value, `commands.prepare` comes from the trusted default-branch configuration unless that trusted copy explicitly enables `allow_repo_commands: true`. no-mistakes never auto-detects an install command from the pushed branch.
+
+### commands.quick_test
+
+Optional change-scoped quick-test command run after Rebase and strictly before Review. Run via the platform shell - `sh -c` on POSIX, `cmd.exe /c` on Windows.
+
+| | |
+| --- | --- |
+| Type | `string` |
+| Default | Empty (falls back to running `go test` on changed root-module Go packages when `go.mod` exists at the base commit and `go` is on `PATH`; otherwise skips) |
+
+When set, the Quick Test step exports `NM_BASE_REF`, `NM_BASE_SHA`, `NM_HEAD_SHA`, and `NM_CHANGED_FILES` (newline-separated repo-relative changed paths) so the command can run only the tests belonging to the change.
+Each invocation is bounded by global [`quick_test_timeout`](/no-mistakes/reference/global-config/#quick_test_timeout) (default `5m`).
+A non-zero exit fails the run immediately before Review starts, with zero review agent invocations and no auto-fix agent spawned.
+Machine-local [`repository_overrides.commands`](/no-mistakes/reference/global-config/#machine-local-commands) can add `quick_test` checks and lower its scheduling priority without replacing this command.
+Like every `commands.*` value, `commands.quick_test` comes from the trusted default-branch configuration unless that trusted copy explicitly enables `allow_repo_commands: true`.
 
 ### commands.test
 
@@ -1288,6 +1303,17 @@ Retry a failing configured [`commands.test`](#commandstest) once on the unchange
 | Default | the global [`test.retry_on_failure`](/no-mistakes/reference/global-config/#testretry_on_failure), else `0` |
 
 With `1`, a failing run whose every failing command exited 124 (timeout), 134 (abort), 137 (killed), or 143 (terminated) runs once more on the same head. A pass is recorded as an informational note; a second failure parks as usual. An ordinary test failure is never retried. Honored **only from the trusted default-branch copy**, regardless of `allow_repo_commands`.
+
+### test.quick_test
+
+Control whether the pre-review [Quick Test](/no-mistakes/reference/pipeline-steps/#quick-test) step runs.
+
+| | |
+| --- | --- |
+| Type | `bool` |
+| Default | the global [`test.quick_test`](/no-mistakes/reference/global-config/#testquick_test), else `true` |
+
+Set `false` to skip the pre-review Quick Test step (both configured `commands.quick_test` and the built-in Go fallback). Honored **only from the trusted default-branch copy**, regardless of `allow_repo_commands`.
 
 ### test.allow_approve_over_failure
 

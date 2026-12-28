@@ -6,7 +6,7 @@ description: Reference for each step in the validation pipeline.
 This is the per-step reference. For the overview and rationale, see [Pipeline](/no-mistakes/concepts/pipeline/). For the fix loop, see [Auto-Fix Loop](/no-mistakes/concepts/auto-fix/).
 
 ```text
-intent → rebase → review → test → document → lint → push → pr → ci
+intent → rebase → quick_test → review → test → document → lint → push → pr → ci
 ```
 
 Each step can produce findings, request approval, trigger auto-fix, or apply safe fixes during its own pass. Steps that encounter fatal errors stop the pipeline. Every step that scopes its work to the branch's changes (Review, Test, Document, Lint, PR drafting, CI repair, and repository gate fixes) first fetches the base branch's live remote tip and computes the branch base against it. A failed fetch is retried twice, after 2 and then 4 seconds; if every attempt fails, the step fails instead of falling back to a possibly stale cached base ref, and records the failure as a base-branch fetch failure, which [`axi retry`](/no-mistakes/reference/cli/#no-mistakes-axi-retry) can continue without repeating the steps that finished. Review, Test, Document, Lint, and repository gate fixes use the same effective PR base as Rebase and PR drafting: the run's recorded `--base-branch` override wins over [`pr.base_branch`](/no-mistakes/reference/repo-config/#prbase_branch), with the repository's forge default branch as the fallback. Their scope is the full branch delta from the merge-base with that target, not the last pushed delta or integration-only changes relative to the default branch. Review and Document prompts name that effective base branch. Steps can also be pre-skipped when starting a run, skipped by the user, or skipped automatically by the pipeline.
@@ -94,6 +94,18 @@ The integration branch used below is the effective PR base described in the scop
 **Auto-fix:** when enabled, the agent resolves conflict markers, stages files, and runs `git rebase --continue` (or, under `rebase.strategy: merge`, `git commit --no-edit`) in a non-interactive Git environment so Git accepts the existing commit message instead of opening an editor. The prompt includes user intent when available. Manual fix rounds also include any per-conflict user notes, any selected user-authored findings from the TUI or AXI interface, and sanitized prior-round history in the prompt. The Rebase step does not synthesize a fix commit subject; `git rebase --continue` preserves the rebased commits' subjects. Under `rebase.strategy: merge` the resolver prompt additionally requires an **additive** resolution - keep both sides' introduced content, never delete what one side introduced merely to make the merge apply - because the resulting merge commit is what makes that claim checkable afterwards. The step does not synthesize a merge subject either; `--no-edit` keeps Git's own `Merge remote-tracking branch ...` message.
 
 **Default auto-fix limit:** `3`.
+
+## Quick Test
+
+Runs deterministic, change-scoped quick tests after Rebase and strictly before Review so a failing quick test stops the run immediately with zero review agent invocations and zero review tokens spent.
+
+**Behavior:**
+
+- Respects `--skip test` (which skips both Quick Test and Test) and explicit `--skip quick_test` / `--skip quick-test`
+- Skips cleanly when disabled by [`test.quick_test: false`](/no-mistakes/reference/repo-config/#testquick_test) or when the branch has no changed files relative to the effective PR base
+- When there is any check to run ([`commands.quick_test`](/no-mistakes/reference/repo-config/#commandsquick_test), the built-in Go fallback below, or machine-local [`repository_overrides.commands.quick_test.additional`](/no-mistakes/reference/global-config/#machine-local-commands)), runs `commands.prepare` if set, exports `NM_BASE_REF`, `NM_BASE_SHA`, `NM_HEAD_SHA`, and newline-separated `NM_CHANGED_FILES`, and runs each check bounded by [`quick_test_timeout`](/no-mistakes/reference/global-config/#quick_test_timeout) (default `5m`)
+- When no quick-test command is configured, falls back in Go modules (where `go.mod` exists in the worktree and at the base commit, and `go` is on `PATH`) to running `go test` on only the changed root-module Go packages with buildable files; skips cleanly for non-Go repos or changes with no matching Go packages (such as docs-only changes) unless machine-local additional checks are configured, which run after the fallback and never replace it
+- On any non-zero exit or timeout, fails the step and the run immediately without spawning an auto-fix agent or starting Review, recording the failed step and duration in `step_results` and surfacing the command, exit code, and concise failing test output in `runs.error`
 
 ## Review
 

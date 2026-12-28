@@ -225,10 +225,16 @@ func (e *Executor) SetRunEnvironment(overlay runenv.Overlay) {
 }
 
 // SetSkippedSteps configures steps that should be marked skipped without running.
+// Skipping the Test step also skips the pre-review Quick Test step.
 func (e *Executor) SetSkippedSteps(steps []types.StepName) {
 	e.skips = nil
 	for _, step := range steps {
 		e.SkipStepWithReason(step, "")
+		if step == types.StepTest {
+			if _, already := e.skips[types.StepQuickTest]; !already {
+				e.SkipStepWithReason(types.StepQuickTest, "")
+			}
+		}
 	}
 }
 
