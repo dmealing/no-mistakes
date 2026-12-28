@@ -514,7 +514,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 					e.mu.Unlock()
 					return RespondDispositions{}, &RespondRefusal{
 						Message: "cannot authorize an extra Review fix round while a protected-path refusal is active",
-						Help:    "Approve is also rejected because this gate holds a protected-path refusal: skip this step or abort the run.",
+						Help:    reviewFixRoundLimitRefusal(used, limit, e.waitingFindings, existingExtra != nil).Help,
 					}
 				}
 				if limit <= 0 || used < limit {
@@ -528,7 +528,7 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 					e.mu.Unlock()
 					return RespondDispositions{}, &RespondRefusal{
 						Message: fmt.Sprintf("extra_fix_round_already_used: an extra Review fix round was already authorized for this run by %s for findings %s; at most one extra fix round is allowed per run", existingExtra.AuthorizedBy, strings.Join(existingExtra.FindingIDs, ",")),
-						Help:    "Inspect the remaining findings and explicitly approve, skip, or abort. A new run gets a new budget; changing config does not extend this run.",
+						Help:    reviewFixRoundLimitRefusal(used, limit, e.waitingFindings, true).Help,
 					}
 				}
 				extraRecord = &db.ReviewExtraFixRound{

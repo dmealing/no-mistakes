@@ -471,18 +471,18 @@ It is recorded as the driving agent's `driver_instructions`, apart from the TUI'
 `--action abort` rejects the parked gate and is the same gate-level abort the executor already has, now reachable from the agent surface.
 It requires `--reason`, so a rejection is never recorded without the operator's explanation.
 The gate's round is recorded as declined, the step fails with `aborted by user: <reason>`, and the run ends `failed` with that text in its error, so the reason is durable in the run and step records and shown by `axi status`.
-
-`--allow-extra-fix-round` authorizes one scoped extra Review fix round inside the same run when a Review gate is parked at `review.max_fix_rounds` exhausted.
-It requires `--action fix`, `--findings` (naming open review finding IDs only), `--authorized-by`, and `--reason`; it is never automatic, cannot be combined with `--yes` or `--add-finding`, and is refused a second time in the same run.
-Only the named findings are passed to the fixer and the subsequent delta re-review scopes strictly to that fix; any unselected leftover findings remain recorded for the PR text.
-The authorization (`authorized_by`, `reason`, `findings`, `authorized_at`) is stored durably with the run and displayed under `review_extra_fix_round` in `axi status`.
-When a new `axi run` starts on a branch whose previous run ended at the review round limit, the start output includes a hint naming this command.
 No fix round starts, and nothing is approved, skipped, pushed, or merged. Saved commits, findings, and evidence stay available, but the failed run removes its run worktree, so uncommitted edits in it (for example a refused protected-path edit) are lost: save anything you need before aborting.
 The output leads with a `rejected:` object naming the `run`, `step`, and `reason`, followed by the terminal run object and its `branch_sync` object; follow that object's `next_action` to return branch custody through the supported recovery path.
 It is refused, with nothing recorded, when the ID names no run, when the run is not parked at a gate, or when `--step` names a step other than the parked one.
 This is a human decision, not a way around a finding.
 It is not [`axi abort`](#no-mistakes-axi-abort), which cancels the active run wherever it is and records the run as `cancelled`.
 A running daemon older than this CLI only ever accepted a reason for a Test approval, so it refuses the abort reason and nothing is recorded; the CLI reports that the daemon is too old, and tells you to run `no-mistakes daemon restart` first and read its refusal, which lists every active run in every repository that a restart would interrupt (`daemon status` only reports whether the daemon is running, and `no-mistakes runs` lists only the current repository). The parked gate's own run is one of those active runs, so once you accept interrupting them, restart with `no-mistakes daemon restart --force` and send the abort again.
+
+`--allow-extra-fix-round` authorizes one scoped extra Review fix round inside the same run when a Review gate is parked at `review.max_fix_rounds` exhausted.
+It requires `--action fix`, `--findings` (naming open review finding IDs only), `--authorized-by`, and `--reason`; it is never automatic, cannot be combined with `--yes` or `--add-finding`, and is refused a second time in the same run.
+Only the named findings are passed to the fixer and the subsequent delta re-review scopes strictly to that fix; any unselected leftover findings remain recorded for the PR text.
+The authorization (`authorized_by`, `reason`, `findings`, `authorized_at`) is stored durably with the run and displayed under `review_extra_fix_round` in `axi status`.
+When a new `axi run` starts on a branch whose previous run ended at the review round limit, the start output includes a hint naming this command.
 
 Without `--run`, the response goes to the active run on the current branch, and `no active run to respond to` is the error when it has none. With `--run <id>`, the response goes to exactly that run, from any directory and without resolving a repository, branch, or worktree; every other flag behaves as it does in context. The call is refused with a nonzero exit when the ID names no run (`no run with id <id>`) or the run is not parked at a gate (`run <id> is not parked at a gate`), and it never answers a different run. [`axi status --run`](#no-mistakes-axi-status) stays inspection-only for bare commands and names `axi respond --run <id>` as the response command. An empty or whitespace-only `--run` value is refused with a nonzero exit and never selects the current branch's run. Every follow-up command a `--run` call prints carries `--run <id>`; a command with no `--run` form (`axi answer`, `axi run`, `axi sync`, `rerun`) is named as one that must run in the clone of that run.
 

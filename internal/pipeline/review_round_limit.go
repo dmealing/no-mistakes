@@ -79,12 +79,18 @@ func extraFixRoundCommandHelp() string {
 }
 
 func reviewFixRoundLimitRefusal(used, limit int, gateFindings string, extraUsed bool) *RespondRefusal {
-	help := "Inspect the remaining findings and explicitly approve, skip, or abort, or have a supervisor authorize one scoped extra fix round: `" + ExtraFixRoundCommandTemplate + "`. A new run gets a new budget; changing config does not extend this run."
+	choices := "explicitly approve, skip, or abort"
+	protected := "Approve is also rejected because this gate holds a protected-path refusal: skip this step or abort the run."
+	if HasIntentConformanceRefusal(gateFindings) {
+		choices = "correct the intent with `--action correct-intent` or abort (the intent-conformance finding rejects approve and skip)"
+		protected = "Approve and Skip are also rejected because this gate holds a protected-path refusal and an intent-conformance finding: abort the run."
+	}
+	help := "Inspect the remaining findings and " + choices + ", or have a supervisor authorize one scoped extra fix round: `" + ExtraFixRoundCommandTemplate + "`. A new run gets a new budget; changing config does not extend this run."
 	if extraUsed {
-		help = "The one supervisor-authorized extra fix round for this run has already been used. Inspect the remaining findings and explicitly approve, skip, or abort. A new run gets a new budget; changing config does not extend this run."
+		help = "The one supervisor-authorized extra fix round for this run has already been used. Inspect the remaining findings and " + choices + ". A new run gets a new budget; changing config does not extend this run."
 	}
 	if HasProtectedPathRefusal(gateFindings) {
-		help = "Approve is also rejected because this gate holds a protected-path refusal: skip this step or abort the run. A new run gets a new budget; changing config does not extend this run."
+		help = protected + " A new run gets a new budget; changing config does not extend this run."
 	}
 	return &RespondRefusal{Message: reviewFixRoundLimitMessageWithExtra(used, limit, extraUsed), Help: help}
 }

@@ -759,13 +759,13 @@ func gateFieldsForRunWithExtra(gate stepView, runID string, extraFixRoundUsed bo
 	if pipeline.HasReviewFixRoundLimit(gate.FindingsJSON) {
 		next := "Inspect the remaining findings, then explicitly run `" + respond + " --action approve` to accept them, or abort the run. A new run gets a new budget; changing config does not extend this run."
 		if intentRefusal {
-			next = "Approve and Skip are rejected by the intent-conformance finding. When the intent itself was wrong, run " + correctIntent + " to review it again in this run against a corrected --intent (it spends no fix round); otherwise only " + abort + " remains. A new run gets a new budget; changing config does not extend this run."
+			next = "Approve and Skip are rejected by the intent-conformance finding. When the intent itself was wrong, run " + correctIntent + " to review it again in this run against a corrected --intent (it spends no fix round), or run " + abort + " to stop the run. A new run gets a new budget; changing config does not extend this run."
 		}
 		help = []string{
 			"The total Review fix-round budget is exhausted; further fix requests are refused and automatic resolvers leave this gate parked. Remaining findings are unchanged.",
 			next,
 		}
-		if !intentRefusal && !pipeline.HasProtectedPathRefusal(gate.FindingsJSON) {
+		if !pipeline.HasProtectedPathRefusal(gate.FindingsJSON) {
 			if extraFixRoundUsed {
 				help = append(help, "The one supervisor-authorized extra fix round for this run has already been used; no further fix rounds are allowed.")
 			} else {
