@@ -67,6 +67,8 @@ func commandFailureSummary(output, commandLabel string, logStep types.StepName) 
 
 func configuredCommandStepLabel(step types.StepName) string {
 	switch step {
+	case types.StepQuickTest:
+		return "Quick Test"
 	case types.StepTest:
 		return "Test"
 	case types.StepLint:

@@ -971,6 +971,17 @@ The 10-minute quiet stop still applies.
 
 It is global-only.
 
+### quick_test_timeout
+
+Maximum wall-clock duration for each command executed by the pre-review [Quick Test](/no-mistakes/reference/pipeline-steps/#quick-test) step.
+
+|         |                        |
+| ------- | ---------------------- |
+| Type    | `string` (Go duration) |
+| Default | `5m`                   |
+
+Accepts any positive Go `time.ParseDuration` string. Non-positive values are rejected when loading the global config. It is global-only.
+
 ### step_stall_timeout
 
 How long a running or fixing step (other than CI) can go without recorded step-log or native-agent lifecycle activity before the daemon's dead-run watchdog declares the run dead and fails it.
@@ -1828,8 +1839,8 @@ repository_overrides:
 
 | Field | Supported commands | Meaning |
 | --- | --- | --- |
-| `additional` | `test`, `lint` | Ordered list of separate shell checks added after the repository check; every check must succeed |
-| `nice` | `prepare`, `test`, `lint`, `format` | POSIX niceness adjustment from `0` to `19`; `0` leaves scheduling unchanged |
+| `additional` | `quick_test`, `test`, `lint` | Ordered list of separate shell checks added after the repository check; every check must succeed |
+| `nice` | `prepare`, `quick_test`, `test`, `lint`, `format` | POSIX niceness adjustment from `0` to `19`; `0` leaves scheduling unchanged |
 
 Test runs the committed command first, then each added command in a separate shell, retaining a failure from either source even when another check succeeds.
 Test still performs its unconditional agent-driven end-user scenarios afterwards.
@@ -1939,6 +1950,10 @@ The machine default for the repository key [`test.inconclusive_policy`](/no-mist
 ### test.retry_on_failure
 
 The machine default for the repository key [`test.retry_on_failure`](/no-mistakes/reference/repo-config/#testretry_on_failure): `0` (default) or `1`. A trusted repository value wins.
+
+### test.quick_test
+
+The machine default for the repository key [`test.quick_test`](/no-mistakes/reference/repo-config/#testquick_test): `true` (default) or `false`. A trusted repository value wins.
 
 ### test.evidence
 

@@ -368,6 +368,7 @@ func AllSteps() []pipeline.Step {
 	return []pipeline.Step{
 		&IntentStep{},
 		&RebaseStep{},
+		&QuickTestStep{},
 		&ReviewStep{},
 		&TestStep{},
 		&DocumentStep{},

@@ -17,13 +17,13 @@ type CommandOverride struct {
 func validateCommandOverrides(overrides map[string]CommandOverride) error {
 	for name, override := range overrides {
 		switch name {
-		case "test", "lint":
+		case "quick_test", "test", "lint":
 		case "prepare", "format":
 			if len(override.Additional) != 0 {
-				return fmt.Errorf("commands.%s.additional is only supported for test and lint checks", name)
+				return fmt.Errorf("commands.%s.additional is only supported for quick_test, test, and lint checks", name)
 			}
 		default:
-			return fmt.Errorf("unknown command %q (want prepare, test, lint, or format)", name)
+			return fmt.Errorf("unknown command %q (want prepare, quick_test, test, lint, or format)", name)
 		}
 		if override.Nice < 0 || override.Nice > 19 {
 			return fmt.Errorf("commands.%s.nice must be between 0 and 19", name)

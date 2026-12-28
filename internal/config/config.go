@@ -56,6 +56,9 @@ const (
 	// invocation, including the post-test evidence-gathering turn and a
 	// Test-repair turn, so a silent agent cannot leave a run active forever.
 	DefaultTestAgentTimeout = 30 * time.Minute
+	// DefaultQuickTestTimeout bounds each pre-review quick_test command
+	// invocation so a hung test runner fails fast before code review starts.
+	DefaultQuickTestTimeout = 5 * time.Minute
 	// DefaultStepStallTimeout is how long a running/fixing non-CI step can go
 	// without any log or agent lifecycle activity before the daemon's dead-run
 	// watchdog declares the run dead and fails it. It is deliberately much
@@ -285,6 +288,7 @@ type GlobalConfig struct {
 	AgentTimeoutsConfigured   bool          `yaml:"-"`
 	ReviewAgentTimeout        time.Duration `yaml:"-"`
 	TestAgentTimeout          time.Duration `yaml:"-"`
+	QuickTestTimeout          time.Duration `yaml:"-"`
 	AgentWorkingTimeout       time.Duration `yaml:"-"`
 	ReviewAgentWorkingTimeout time.Duration `yaml:"-"`
 	TestAgentWorkingTimeout   time.Duration `yaml:"-"`
@@ -380,6 +384,7 @@ type globalConfigRaw struct {
 	TestSlotLockCount         *int                       `yaml:"test_slot_lock_count"`
 	ReviewAgentTimeout        string                     `yaml:"review_agent_timeout"`
 	TestAgentTimeout          string                     `yaml:"test_agent_timeout"`
+	QuickTestTimeout          string                     `yaml:"quick_test_timeout"`
 	AgentWorkingTimeout       string                     `yaml:"agent_working_timeout"`
 	ReviewAgentWorkingTimeout string                     `yaml:"review_agent_working_timeout"`
 	TestAgentWorkingTimeout   string                     `yaml:"test_agent_working_timeout"`
@@ -886,10 +891,11 @@ func (c *RepoConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // Commands holds optional per-repo command overrides.
 type Commands struct {
-	Prepare string `yaml:"prepare"`
-	Lint    string `yaml:"lint"`
-	Test    string `yaml:"test"`
-	Format  string `yaml:"format"`
+	Prepare   string `yaml:"prepare"`
+	QuickTest string `yaml:"quick_test"`
+	Lint      string `yaml:"lint"`
+	Test      string `yaml:"test"`
+	Format    string `yaml:"format"`
 }
 
 // AutoFixRaw is the YAML representation of auto-fix config.
@@ -1107,6 +1113,7 @@ type Config struct {
 	AgentTimeoutsConfigured   bool
 	ReviewAgentTimeout        time.Duration
 	TestAgentTimeout          time.Duration
+	QuickTestTimeout          time.Duration
 	AgentWorkingTimeout       time.Duration
 	ReviewAgentWorkingTimeout time.Duration
 	TestAgentWorkingTimeout   time.Duration
@@ -1439,6 +1446,11 @@ type TestRaw struct {
 	// in the global config and trusted-only from a repository: it spends a
 	// second suite run.
 	RetryOnFailure *int `yaml:"retry_on_failure"`
+	// QuickTest controls whether the pre-review quick_test step runs. Absent
+	// (nil) or true keeps it enabled; false disables quick tests cleanly.
+	// Settable in global config and trusted-only from a repository so a pushed
+	// branch cannot turn off pre-review checks.
+	QuickTest *bool `yaml:"quick_test"`
 }
 
 // EvidenceRaw is the YAML representation of test-evidence settings.
@@ -1507,6 +1519,9 @@ type Test struct {
 	// configured commands.test that failed with an infrastructure or signal
 	// exit code is re-run on the unchanged head.
 	RetryOnFailure int
+	// DisableQuickTest is true only when test.quick_test is explicitly false,
+	// so a zero-value Test keeps pre-review quick tests enabled.
+	DisableQuickTest bool
 }
 
 // Test inconclusive-verdict policies (test.inconclusive_policy).
@@ -2936,6 +2951,7 @@ func DefaultGlobalConfig() *GlobalConfig {
 		AgentTimeout:            DefaultAgentTimeout,
 		ReviewAgentTimeout:      DefaultReviewAgentTimeout,
 		TestAgentTimeout:        DefaultTestAgentTimeout,
+		QuickTestTimeout:        DefaultQuickTestTimeout,
 		DaemonConnectTimeout:    DefaultDaemonConnectTimeout,
 		BranchSyncRemoteTimeout: DefaultBranchSyncRemoteTimeout,
 		GateReconcileInterval:   DefaultGateReconcileInterval,
@@ -3263,6 +3279,13 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		}
 		cfg.TestAgentTimeout = d
 		configuredTimeout = configuredTimeout || d != DefaultTestAgentTimeout
+	}
+	if raw.QuickTestTimeout != "" {
+		d, err := parsePositiveDuration("quick_test_timeout", raw.QuickTestTimeout)
+		if err != nil {
+			return nil, err
+		}
+		cfg.QuickTestTimeout = d
 	}
 	if raw.AgentWorkingTimeout != "" {
 		d, err := parsePositiveDuration("agent_working_timeout", raw.AgentWorkingTimeout)
@@ -3972,6 +3995,7 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		// are trusted-only for the same reason.
 		effective.Test.InconclusivePolicy = trusted.Test.InconclusivePolicy
 		effective.Test.RetryOnFailure = trusted.Test.RetryOnFailure
+		effective.Test.QuickTest = trusted.Test.QuickTest
 		// pr.base_branch controls where the contributor's PR lands, so it is
 		// trusted-only unless the repository explicitly opts into pushed
 		// settings alongside commands and agent selection. TitleFormat is a
@@ -4005,6 +4029,7 @@ func EffectiveRepoConfig(pushed, trusted *RepoConfig, allowRepoCommands bool) *R
 		effective.Test.LiveEvidence = nil
 		effective.Test.InconclusivePolicy = nil
 		effective.Test.RetryOnFailure = nil
+		effective.Test.QuickTest = nil
 		if !allowRepoCommands {
 			effective.PR.BaseBranch = ""
 		}
@@ -4118,6 +4143,9 @@ func applyTestOverrides(dst *Test, src *TestRaw) {
 	}
 	if src.RetryOnFailure != nil {
 		dst.RetryOnFailure = *src.RetryOnFailure
+	}
+	if src.QuickTest != nil {
+		dst.DisableQuickTest = !*src.QuickTest
 	}
 	if src.Evidence.StoreInRepo != nil {
 		dst.Evidence.StoreInRepo = *src.Evidence.StoreInRepo
@@ -4713,6 +4741,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		AgentTimeoutsConfigured:   global.AgentTimeoutsConfigured,
 		ReviewAgentTimeout:        global.ReviewAgentTimeout,
 		TestAgentTimeout:          global.TestAgentTimeout,
+		QuickTestTimeout:          global.QuickTestTimeout,
 		AgentWorkingTimeout:       global.AgentWorkingTimeout,
 		ReviewAgentWorkingTimeout: global.ReviewAgentWorkingTimeout,
 		TestAgentWorkingTimeout:   global.TestAgentWorkingTimeout,

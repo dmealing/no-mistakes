@@ -257,7 +257,7 @@ func parseSkipSteps(value string) ([]types.StepName, error) {
 	}
 	var steps []types.StepName
 	for _, part := range strings.Split(value, ",") {
-		step := types.StepName(strings.TrimSpace(part))
+		step := types.NormalizeStepName(types.StepName(strings.TrimSpace(part)))
 		if !validStep(step) {
 			return nil, fmt.Errorf("unknown step %q", step)
 		}
