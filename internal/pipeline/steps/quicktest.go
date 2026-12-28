@@ -78,76 +78,58 @@ func (s *QuickTestStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutco
 		override = sctx.Config.CommandOverrides["quick_test"]
 	}
 
-	timeout := quickTestTimeout(sctx)
-
-	if quickCmd != "" || len(override.Additional) > 0 {
-		if sctx.Config != nil {
-			if err := ensurePrepared(sctx, s.Name()); err != nil {
-				return nil, fmt.Errorf("prepare quick test dependencies: %w", err)
-			}
-			declareCommandOverrides(sctx, "quick_test")
-		}
-		env := quickTestEnvironment(sctx, baseBranch, baseSHA, headSHA, changed)
-		type quickCheck struct {
-			command string
-			local   bool
-		}
-		checks := make([]quickCheck, 0, 1+len(override.Additional))
-		if quickCmd != "" {
-			checks = append(checks, quickCheck{command: quickCmd})
-		}
-		for _, additional := range override.Additional {
-			checks = append(checks, quickCheck{command: additional, local: true})
-		}
-		for _, check := range checks {
-			if err := sctx.Ctx.Err(); err != nil {
-				return nil, err
-			}
-			label := "quick_test command"
-			if check.local {
-				label = "machine-local quick_test check"
-				sctx.Log(fmt.Sprintf("running machine-local quick_test check: %s", check.command))
-			} else {
-				sctx.Log(fmt.Sprintf("running quick tests: %s", check.command))
-			}
-			cmdCtx, cancel := context.WithTimeoutCause(sctx.Ctx, timeout, errQuickTestTimeout)
-			stopHeartbeat := startConfiguredCommandHeartbeat(sctx, check.command, configuredCommandHeartbeatInterval)
-			output, exitCode, runErr := runShellCommandWithPriority(cmdCtx, sctx.WorkDir, env, check.command, override.Nice)
-			stopHeartbeat()
-			cause := context.Cause(cmdCtx)
-			cancel()
-			if output != "" {
-				logConfiguredCommandOutput(sctx, output, types.StepQuickTest)
-			}
-			if runErr != nil || exitCode != 0 {
-				return nil, formatQuickTestFailure(sctx.Ctx, label, check.command, exitCode, output, cause, runErr, timeout)
-			}
-		}
-		return &pipeline.StepOutcome{}, nil
+	type quickCheck struct {
+		label    string
+		announce string
+		command  string
+		run      func(ctx context.Context, env []string) (string, int, error)
+	}
+	shellCheck := func(label, announce, command string) quickCheck {
+		return quickCheck{label: label, announce: announce, command: command, run: func(ctx context.Context, env []string) (string, int, error) {
+			return runShellCommandWithPriority(ctx, sctx.WorkDir, env, command, override.Nice)
+		}}
 	}
 
-	// Deterministic built-in fallback for Go modules when no explicit quick_test
-	// command is configured: run `go test` on only the changed Go packages.
-	if !hasTrustedGoModule(sctx, baseSHA) {
-		sctx.Log("no quick_test command configured; skipping quick tests")
-		return &pipeline.StepOutcome{
-			Skipped:    true,
-			SkipReason: "no quick_test command configured",
-		}, nil
+	var checks []quickCheck
+	var noFallbackReason string
+	if quickCmd != "" {
+		checks = append(checks, shellCheck("quick_test command", "running quick tests: ", quickCmd))
+	} else {
+		// Deterministic built-in fallback for Go modules when no explicit
+		// quick_test command is configured: run `go test` on only the changed Go
+		// packages.
+		var pkgs []string
+		switch {
+		case !hasTrustedGoModule(sctx, baseSHA):
+			noFallbackReason = "no quick_test command configured"
+			sctx.Log("no quick_test command configured; no built-in quick tests apply")
+		case !stepExecutableAvailable(sctx, "go"):
+			noFallbackReason = "go binary not found on PATH"
+			sctx.Log("go.mod found but go binary not on PATH; skipping built-in quick tests")
+		default:
+			if pkgs = changedGoPackages(sctx.WorkDir, changed); len(pkgs) == 0 {
+				noFallbackReason = "no changed Go packages"
+				sctx.Log("no changed Go packages to quick-test")
+			}
+		}
+		if len(pkgs) > 0 {
+			checks = append(checks, quickCheck{
+				label:    "built-in Go quick test",
+				announce: "running built-in Go quick tests: ",
+				command:  "go test " + strings.Join(pkgs, " "),
+				run: func(ctx context.Context, env []string) (string, int, error) {
+					return runQuickTestGo(sctx, ctx, env, pkgs, override.Nice)
+				},
+			})
+		}
 	}
-	if !stepExecutableAvailable(sctx, "go") {
-		sctx.Log("go.mod found but go binary not on PATH; skipping built-in quick tests")
-		return &pipeline.StepOutcome{
-			Skipped:    true,
-			SkipReason: "go binary not found on PATH",
-		}, nil
+	for _, additional := range override.Additional {
+		checks = append(checks, shellCheck("machine-local quick_test check", "running machine-local quick_test check: ", additional))
 	}
-	pkgs := changedGoPackages(sctx.WorkDir, changed)
-	if len(pkgs) == 0 {
-		sctx.Log("no changed Go packages to quick-test; skipping")
+	if len(checks) == 0 {
 		return &pipeline.StepOutcome{
 			Skipped:    true,
-			SkipReason: "no changed Go packages",
+			SkipReason: noFallbackReason,
 		}, nil
 	}
 
@@ -158,20 +140,24 @@ func (s *QuickTestStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutco
 		declareCommandOverrides(sctx, "quick_test")
 	}
 	env := quickTestEnvironment(sctx, baseBranch, baseSHA, headSHA, changed)
-	displayCmd := "go test " + strings.Join(pkgs, " ")
-	sctx.Log("running built-in Go quick tests: " + displayCmd)
-
-	cmdCtx, cancel := context.WithTimeoutCause(sctx.Ctx, timeout, errQuickTestTimeout)
-	stopHeartbeat := startConfiguredCommandHeartbeat(sctx, displayCmd, configuredCommandHeartbeatInterval)
-	output, exitCode, runErr := runQuickTestGo(sctx, cmdCtx, env, pkgs, override.Nice)
-	stopHeartbeat()
-	cause := context.Cause(cmdCtx)
-	cancel()
-	if output != "" {
-		logConfiguredCommandOutput(sctx, output, types.StepQuickTest)
-	}
-	if runErr != nil || exitCode != 0 {
-		return nil, formatQuickTestFailure(sctx.Ctx, "built-in Go quick test", displayCmd, exitCode, output, cause, runErr, timeout)
+	timeout := quickTestTimeout(sctx)
+	for _, check := range checks {
+		if err := sctx.Ctx.Err(); err != nil {
+			return nil, err
+		}
+		sctx.Log(check.announce + check.command)
+		cmdCtx, cancel := context.WithTimeoutCause(sctx.Ctx, timeout, errQuickTestTimeout)
+		stopHeartbeat := startConfiguredCommandHeartbeat(sctx, check.command, configuredCommandHeartbeatInterval)
+		output, exitCode, runErr := check.run(cmdCtx, env)
+		stopHeartbeat()
+		cause := context.Cause(cmdCtx)
+		cancel()
+		if output != "" {
+			logConfiguredCommandOutput(sctx, output, types.StepQuickTest)
+		}
+		if runErr != nil || exitCode != 0 {
+			return nil, formatQuickTestFailure(sctx.Ctx, check.label, check.command, exitCode, output, cause, runErr, timeout)
+		}
 	}
 	return &pipeline.StepOutcome{}, nil
 }

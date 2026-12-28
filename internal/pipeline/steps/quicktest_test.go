@@ -595,6 +595,37 @@ func TestQuickTestStep_MachineLocalOverrideAndTimeout(t *testing.T) {
 		}
 	})
 
+	t.Run("repository override additional keeps the built-in Go fallback", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("go"); err != nil {
+			t.Skip("go binary not on PATH")
+		}
+		dir, baseSHA, headSHA := createCustomGitRepo(t,
+			map[string]string{"go.mod": "module example.com/additive\n\ngo 1.22\n"},
+			map[string]string{"a_test.go": "package a\nimport \"testing\"\nfunc TestRed(t *testing.T) { t.Fatal(\"red\") }\n"},
+		)
+		reviewSpy := &spyStep{name: types.StepReview}
+		cfg := &config.Config{
+			Agent: types.AgentClaude,
+			CommandOverrides: map[string]config.CommandOverride{
+				"quick_test": {Additional: []string{"exit 0"}},
+			},
+		}
+
+		executor, _, run, repo, _ := setupQuickTestExecutorRun(t, dir, baseSHA, headSHA, cfg, []pipeline.Step{
+			&QuickTestStep{},
+			reviewSpy,
+		})
+
+		err := executor.Execute(context.Background(), run, repo, dir)
+		if err == nil || !strings.Contains(err.Error(), "TestRed") {
+			t.Fatalf("Execute() error = %v, want built-in Go quick test failure", err)
+		}
+		if reviewSpy.calls.Load() != 0 {
+			t.Fatalf("review calls = %d, want 0", reviewSpy.calls.Load())
+		}
+	})
+
 	t.Run("timeout stops quick_test before review", func(t *testing.T) {
 		t.Parallel()
 		dir, baseSHA, headSHA := setupGitRepo(t)
