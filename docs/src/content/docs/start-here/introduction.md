@@ -22,7 +22,7 @@ ready.
 `no-mistakes` sits in that gap. It gives you a deliberate local gate before the
 branch reaches the configured push target:
 
-- **Before** the code is public, it rebases, runs a structured AI code review, runs baseline tests, gathers user-facing test evidence when intent is available, checks that docs are in sync, runs lint, and only then pushes to the configured target and opens the PR.
+- **Before** the code is public, it rebases, runs change-scoped quick tests, runs a structured AI code review, runs baseline tests, gathers user-facing test evidence when intent is available, checks that docs are in sync, runs lint, and only then pushes to the configured target and opens the PR.
 - **After** the push, it watches CI and auto-fixes failures. On GitHub, GitLab, Forgejo, Azure DevOps, Cursor Origin, and provider plugins that declare mergeability, it also watches PR mergeability and fixes merge conflicts on the branch.
 - **Throughout**, every step can pause for your approval. You see the findings, pick what to fix, and decide when to ship.
 
@@ -53,7 +53,7 @@ flowchart LR
   admission --> daemon["Daemon"]
   hook --> daemon
   daemon --> worktree["Disposable worktree"]
-  worktree --> pipeline["intent -> rebase -> review -> test -> document -> lint -> push -> pr -> ci"]
+  worktree --> pipeline["intent -> rebase -> quick_test -> review -> test -> document -> lint -> push -> pr -> ci"]
   pipeline --> target["Push target"]
 ```
 
@@ -71,7 +71,7 @@ When a branch passes the gate, it means:
 
 ## What you get
 
-- A fixed, opinionated core pipeline: `intent → rebase → review → test → document → lint → push → pr → ci`. Repositories can add [command gates](/no-mistakes/reference/repo-config/#gates) after selected core steps, but cannot remove or reorder those steps.
+- A fixed, opinionated core pipeline: `intent → rebase → quick_test → review → test → document → lint → push → pr → ci`. Repositories can add [command gates](/no-mistakes/reference/repo-config/#gates) after selected core steps, but cannot remove or reorder those steps.
 - Choice of agent: `claude`, `codex`, `grok`, `rovodev`, `opencode`, `pi`, `copilot`, `antigravity`, or `cursor` / `devin` / `acp:<target>` via `acpx`, with per-repo override and ordered fallbacks; every gate requires a runnable configured pipeline agent.
 - A TUI to watch, approve, fix, skip, or abort any step.
 - A `/no-mistakes` agent skill so a coding agent can do a task and gate it, or gate existing committed work, backed by a non-interactive `no-mistakes axi` interface.
