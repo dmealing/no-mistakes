@@ -25,6 +25,9 @@ type RespondDispositions struct {
 	// the same step had already decided, so it kept that decision instead of
 	// declining them by omission.
 	Kept []string
+	// ExtraFixRound is non-nil when this response granted the single
+	// supervisor-authorized extra Review fix round for the run.
+	ExtraFixRound *db.ReviewExtraFixRound
 }
 
 // RespondRefusal is a fix response the executor refused without touching the

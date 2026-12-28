@@ -397,7 +397,7 @@ The size counts hand-written source only. These never count toward the `review` 
 
 A generated or JSON file on a risk path still makes the review strong, but its lines do not count. The `excluded_lines` field reports what was left out.
 
-`--post-merge` isolates the hand resolution of the merge's conflicts (`git show --remerge-diff`): a clean merge, or one that resolved only docs and test files, needs the repository's local test suite instead of a new run; one that resolved production files, or a `HEAD` that is not one merge of the base on top of the validated head, needs a new run. `.nm-triage-nonprod` adds globs that count as non-production there.
+`--post-merge` isolates the hand resolution of the merge's conflicts (`git show --remerge-diff`): a clean merge, or one that resolved only docs and test files, needs the repository's local test suite instead of a new run; one that resolved production files, or a `HEAD` that is not one merge of the base on top of the validated head, needs a new run. `.nm-triage-nonprod` adds globs that count as non-production there. `no-mistakes axi run` also runs this check automatically when starting a new run on a branch whose latest run already passed (`completed` or `checks_passed`): when `HEAD` needs no new run, the repository has no `require-no-mistakes` workflow under `.github/workflows/*`, and `--triage-override` is not passed, `axi run` stops with `verdict: no new run` instead of launching a redundant run.
 
 ## no-mistakes axi respond
 
@@ -407,6 +407,7 @@ Answer the current approval gate and continue until the next gate, CI-ready deci
 no-mistakes axi respond --action approve
 no-mistakes axi respond --action fix --findings F1,F2 --instructions "optional guidance"
 no-mistakes axi respond --action fix --findings F1,F2 --ignore F3
+no-mistakes axi respond --action fix --allow-extra-fix-round --authorized-by supervisor --reason "fix error F1 before merge" --findings F1
 no-mistakes axi respond --action fix --add-finding '{"description":"...","action":"auto-fix"}'
 no-mistakes axi respond --action fix --findings F1 --instructions-file ./guidance.md
 no-mistakes axi respond --action fix --add-finding-file ./finding.json
@@ -422,13 +423,15 @@ no-mistakes axi respond --run <id> --action approve
 | `--action`       | `string` | (none)        | `approve`, `fix`, `skip`, `complete-coverage`, `correct-intent`, or `abort`; required. A reviewer's open question is answered with [`axi answer`](#no-mistakes-axi-answer), not here |
 | `--run`          | `string` | current-branch active run | Answer the gate of this run ID from any directory, without resolving the current branch or worktree |
 | `--step`         | `string` | awaiting step | Step to respond to                                                   |
-| `--findings`     | `string` | (none)        | Comma-separated finding IDs to fix with `--action fix`               |
+| `--findings`     | `string` | (none)        | Comma-separated finding IDs to fix with `--action fix` (required with `--allow-extra-fix-round`) |
 | `--ignore`       | `string` | (none)        | Comma-separated finding IDs to decline with `--action fix`; see the accounting rules below |
 | `--instructions` | `string` | (none)        | Driver fix guidance applied to selected findings with `--action fix`; recorded as `driver_instructions`, never as the user's decision; `-` reads stdin until EOF, cancellation, or `--wait`; exclusive with `--instructions-file` |
 | `--instructions-file` | `string` | (none) | Read driver fix guidance from a file; exclusive with `--instructions` |
 | `--intent`       | `string` | (none)        | Corrected run intent with `--action correct-intent`; `-` reads stdin to EOF; exclusive with `--intent-file` |
 | `--intent-file`  | `string` | (none)        | Read the corrected run intent from a file with `--action correct-intent`; exclusive with `--intent` |
-| `--reason`       | `string` | (none)        | Operator's reason: optional exception explanation for a Test approval, required with `--action abort` |
+| `--reason`       | `string` | (none)        | Operator's reason: optional exception explanation for a Test approval, required with `--action abort`, and required with `--allow-extra-fix-round` |
+| `--allow-extra-fix-round` | `bool` | `false` | Authorize one supervisor-approved extra Review fix round after `review.max_fix_rounds` is exhausted (at most once per run; requires `--action fix`, `--findings`, `--authorized-by`, and `--reason`; never combined with `--yes` or `--add-finding`) |
+| `--authorized-by` | `string` | (none)       | Supervisor or operator identity authorizing `--allow-extra-fix-round` (required with `--allow-extra-fix-round`) |
 | `--add-finding`  | `string` | (none)        | JSON finding object to add and fix; a `driver_instructions` key is refused, since driver guidance comes only from `--instructions`; `-` reads stdin until EOF, cancellation, or `--wait`; exclusive with `--add-finding-file` |
 | `--add-finding-file` | `string` | (none) | Read JSON finding object from a file; exclusive with `--add-finding` |
 | `-y`, `--yes`    | `bool`   | `false`       | Auto-resolve subsequent eligible gates until a decision point or outcome |
@@ -474,6 +477,12 @@ It is refused, with nothing recorded, when the ID names no run, when the run is 
 This is a human decision, not a way around a finding.
 It is not [`axi abort`](#no-mistakes-axi-abort), which cancels the active run wherever it is and records the run as `cancelled`.
 A running daemon older than this CLI only ever accepted a reason for a Test approval, so it refuses the abort reason and nothing is recorded; the CLI reports that the daemon is too old, and tells you to run `no-mistakes daemon restart` first and read its refusal, which lists every active run in every repository that a restart would interrupt (`daemon status` only reports whether the daemon is running, and `no-mistakes runs` lists only the current repository). The parked gate's own run is one of those active runs, so once you accept interrupting them, restart with `no-mistakes daemon restart --force` and send the abort again.
+
+`--allow-extra-fix-round` authorizes one scoped extra Review fix round inside the same run when a Review gate is parked at `review.max_fix_rounds` exhausted.
+It requires `--action fix`, `--findings` (naming open review finding IDs only), `--authorized-by`, and `--reason`; it is never automatic, cannot be combined with `--yes` or `--add-finding`, and is refused a second time in the same run.
+Only the named findings are passed to the fixer and the subsequent delta re-review scopes strictly to that fix; any unselected leftover findings remain recorded for the PR text.
+The authorization (`authorized_by`, `reason`, `findings`, `authorized_at`) is stored durably with the run and displayed under `review_extra_fix_round` in `axi status`.
+When a new `axi run` starts on a branch whose previous run ended at the review round limit, the start output includes a hint naming this command.
 
 Without `--run`, the response goes to the active run on the current branch, and `no active run to respond to` is the error when it has none. With `--run <id>`, the response goes to exactly that run, from any directory and without resolving a repository, branch, or worktree; every other flag behaves as it does in context. The call is refused with a nonzero exit when the ID names no run (`no run with id <id>`) or the run is not parked at a gate (`run <id> is not parked at a gate`), and it never answers a different run. [`axi status --run`](#no-mistakes-axi-status) stays inspection-only for bare commands and names `axi respond --run <id>` as the response command. An empty or whitespace-only `--run` value is refused with a nonzero exit and never selects the current branch's run. Every follow-up command a `--run` call prints carries `--run <id>`; a command with no `--run` form (`axi answer`, `axi run`, `axi sync`, `rerun`) is named as one that must run in the clone of that run.
 

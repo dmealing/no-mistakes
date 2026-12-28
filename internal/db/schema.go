@@ -251,6 +251,19 @@ CREATE TABLE IF NOT EXISTS run_retries (
     checkpoint_head_sha TEXT NOT NULL,
     created_at          INTEGER NOT NULL
 );
+
+-- One row per run that received a supervisor-authorized extra Review fix round
+-- after exhausting review.max_fix_rounds. PRIMARY KEY (run_id) enforces the
+-- at-most-once-per-run cap in storage as well as in the executor.
+CREATE TABLE IF NOT EXISTS review_extra_fix_rounds (
+    run_id           TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    step_result_id   TEXT NOT NULL REFERENCES step_results(id) ON DELETE CASCADE,
+    round_id         TEXT NOT NULL,
+    authorized_by    TEXT NOT NULL,
+    reason           TEXT NOT NULL,
+    finding_ids_json TEXT NOT NULL,
+    authorized_at    INTEGER NOT NULL
+);
 `
 
 // migrationStatements hold additive schema changes applied to databases that

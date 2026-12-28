@@ -435,7 +435,7 @@ func TestGateHelpForIntentConformanceReviewDoesNotOfferApproveOrSkip(t *testing.
 
 // The intent-conformance refusal removes only Approve and Skip from the gate
 // help. The other conditions on the same gate keep their guidance: an
-// exhausted fix-round budget also refuses fix, so only abort remains, and an
+// exhausted fix-round budget also refuses ordinary fix, leaving the extra round, and an
 // open review question still leads with answering it.
 func TestGateHelpForIntentConformanceReviewKeepsTheOtherGateGuidance(t *testing.T) {
 	intent := types.Finding{ID: "r1", Severity: "warning", Action: types.ActionAskUser, Category: types.FindingCategoryIntentConformance, Description: "intent requires the retry; the change omits it"}
@@ -450,8 +450,8 @@ func TestGateHelpForIntentConformanceReviewKeepsTheOtherGateGuidance(t *testing.
 		{
 			name:     "fix-round budget exhausted",
 			findings: []types.Finding{intent, exhausted},
-			want:     []string{"fix-round budget is exhausted", "only `no-mistakes axi abort`", "corrected --intent"},
-			refused:  []string{"--action approve", "--action skip", "--action fix"},
+			want:     []string{"fix-round budget is exhausted", "`no-mistakes axi abort`", "corrected --intent", "--action fix --allow-extra-fix-round"},
+			refused:  []string{"--action approve", "--action skip", "--action fix --findings"},
 		},
 		{
 			name:     "open review question",

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -88,7 +89,18 @@ func planDeltaRereview(sctx *pipeline.StepContext, baseSHA string, reviewable []
 	if _, err := git.Run(sctx.Ctx, sctx.WorkDir, "merge-base", "--is-ancestor", scope.HeadSHA, "HEAD"); err != nil {
 		return nil, "the current head does not descend from the head the previous round reviewed"
 	}
-	anchored, ok := openFindingFiles(prior, sctx.PreviousFindings, sctx.DeferredFindings, sctx.CarriedFindings)
+	// On a supervisor-authorized extra fix round, the executor scopes
+	// pendingVerificationIDs strictly to the named findings in
+	// sctx.PreviousFindings; unselected leftover findings stay in the
+	// outstanding set untouched and cannot be cleared by carried coverage, so
+	// anchor only on the named findings and the files this fix actually touched.
+	var anchored map[string]bool
+	var ok bool
+	if sctx.ExtraFixRound != nil {
+		anchored, ok = openFindingFiles(Findings{}, sctx.PreviousFindings)
+	} else {
+		anchored, ok = openFindingFiles(prior, sctx.PreviousFindings, sctx.DeferredFindings, sctx.CarriedFindings)
+	}
 	if !ok {
 		return nil, "an open finding has no file anchor"
 	}
@@ -195,10 +207,20 @@ func normalizedPathSet(paths []string) map[string]bool {
 // follows the coverage checklist, which on a delta round lists only the asked
 // files.
 func deltaRereviewSection(d *deltaRereview) string {
+	return deltaRereviewSectionFor(d, nil)
+}
+
+func deltaRereviewSectionFor(d *deltaRereview, extra *db.ReviewExtraFixRound) string {
 	var b strings.Builder
 	b.WriteString("\nPost-fix re-review (delta-scoped):\n")
-	fmt.Fprintf(&b, "- The previous review round already read and certified %d other changed file(s) that the fix (%s..HEAD, plus any uncommitted change) did not touch and that no open finding names. The pipeline carries that coverage forward: do not re-read those files to certify them again.\n", len(d.carried), d.fromHead)
-	fmt.Fprintf(&b, "- Verify the fix: read `git diff %s` and confirm each previous finding is resolved at every site it named, without breaking the ordinary path, a caller, or a sibling site. Then judge every file listed above, including the ones carrying open findings.\n", d.fromHead)
+	if extra != nil {
+		fmt.Fprintf(&b, "- This re-review checks a supervisor-authorized extra fix round scoped strictly to finding(s) %s.\n", strings.Join(extra.FindingIDs, ", "))
+		fmt.Fprintf(&b, "- The previous review round already read and certified %d other changed file(s) that this fix (%s..HEAD, plus any uncommitted change) did not touch and that those named finding(s) do not anchor. The pipeline carries that coverage forward: do not re-read those files to certify them again, and do not re-review or re-raise unselected leftover findings outside this fix.\n", len(d.carried), d.fromHead)
+		fmt.Fprintf(&b, "- Verify only this fix: read `git diff %s` and confirm the named finding(s) are resolved at every site they named, without breaking the ordinary path, a caller, or a sibling site. Judge only the file(s) listed above.\n", d.fromHead)
+	} else {
+		fmt.Fprintf(&b, "- The previous review round already read and certified %d other changed file(s) that the fix (%s..HEAD, plus any uncommitted change) did not touch and that no open finding names. The pipeline carries that coverage forward: do not re-read those files to certify them again.\n", len(d.carried), d.fromHead)
+		fmt.Fprintf(&b, "- Verify the fix: read `git diff %s` and confirm each previous finding is resolved at every site it named, without breaking the ordinary path, a caller, or a sibling site. Then judge every file listed above, including the ones carrying open findings.\n", d.fromHead)
+	}
 	b.WriteString("- The full branch diff against the base commit stays available as context: open an unchanged file when tracing a caller or an invariant of a listed file needs it, and report a defect you find there as usual.\n")
 	return b.String()
 }

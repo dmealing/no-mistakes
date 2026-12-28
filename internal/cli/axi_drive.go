@@ -431,6 +431,9 @@ func runAxiRunWithLaunchProof(cmd *cobra.Command, autoYes bool, skipSteps []type
 		if err != nil {
 			return err
 		}
+		if newRunCheck != nil && newRunCheck.noNewRun {
+			return nil
+		}
 		lead = append(lead, newRunCheck.fields...)
 		if launchNonce == "" && !planRequested && profile == nil && len(skipSteps) == 0 {
 			if continued := continueFailedRun(ctx, env, branch, intent, baseBranch, omitIntent, closesIssues); continued != nil {
@@ -440,6 +443,7 @@ func runAxiRunWithLaunchProof(cmd *cobra.Command, autoYes bool, skipSteps []type
 		}
 	}
 	if runID == "" {
+		roundLimitHint := previousRunReviewRoundLimitHint(env, branch)
 		planID := ""
 		if planRequested {
 			source, err := filepath.Abs(planPath)
@@ -477,6 +481,10 @@ func runAxiRunWithLaunchProof(cmd *cobra.Command, autoYes bool, skipSteps []type
 				return emitBranchOwnershipError(cmd, ownershipErr)
 			}
 			return emitError(cmd, 1, err.Error())
+		}
+		if roundLimitHint != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "hint: %s\n", roundLimitHint)
+			lead = append(lead, toon.Field{Key: "review_round_limit_hint", Value: roundLimitHint})
 		}
 	}
 	if newRunCheck != nil {
@@ -533,6 +541,21 @@ func continueFailedRun(ctx context.Context, env *axiEnv, branch, intent, baseBra
 		return nil
 	}
 	return &result
+}
+
+// previousRunReviewRoundLimitHint returns a concise, actionable hint when the
+// most recent run on (repo, branch) ended at the Review fix-round limit, so
+// callers starting a fresh run learn about the supervisor-authorized extra
+// fix-round path instead of starting a whole new run next time.
+func previousRunReviewRoundLimitHint(env *axiEnv, branch string) string {
+	if env == nil || env.d == nil || env.repo == nil || strings.TrimSpace(branch) == "" {
+		return ""
+	}
+	prev, err := env.d.GetLatestRunForBranch(env.repo.ID, branch)
+	if err != nil || !pipeline.RunEndedAtReviewRoundLimit(env.d, prev) {
+		return ""
+	}
+	return fmt.Sprintf("Previous run %s on branch %s ended at the review fix-round limit. Next time, instead of starting a new run, a supervisor can authorize one scoped extra fix round inside the same run: %s", prev.ID, branch, pipeline.ExtraFixRoundCommandTemplate)
 }
 
 // retriedRunFields leads a continued run's output, as `axi retry` does.
@@ -1431,24 +1454,36 @@ func (e *respondRefusalError) helpLines(runID string) []string {
 // empty for actions that record no finding-level decision, so only a fix
 // response is echoed.
 func respondDispositionFields(result ipc.RespondResult) []toon.Field {
-	if !result.OK || (result.Fixed == nil && result.Ignored == nil && result.Kept == nil) {
+	if !result.OK {
 		return nil
 	}
-	fixed, ignored, kept := result.Fixed, result.Ignored, result.Kept
-	if fixed == nil {
-		fixed = []string{}
+	var fields []toon.Field
+	if result.Fixed != nil || result.Ignored != nil || result.Kept != nil {
+		fixed, ignored, kept := result.Fixed, result.Ignored, result.Kept
+		if fixed == nil {
+			fixed = []string{}
+		}
+		if ignored == nil {
+			ignored = []string{}
+		}
+		if kept == nil {
+			kept = []string{}
+		}
+		fields = append(fields, toon.Field{Key: "recorded", Value: toon.NewObject(
+			toon.Field{Key: "fixed", Value: fixed},
+			toon.Field{Key: "ignored", Value: ignored},
+			toon.Field{Key: "kept", Value: kept},
+		)})
 	}
-	if ignored == nil {
-		ignored = []string{}
+	if ext := result.ExtraFixRound; ext != nil {
+		fields = append(fields, toon.Field{Key: "extra_fix_round", Value: toon.NewObject(
+			toon.Field{Key: "authorized_by", Value: ext.AuthorizedBy},
+			toon.Field{Key: "reason", Value: ext.Reason},
+			toon.Field{Key: "findings", Value: ext.FindingIDs},
+			toon.Field{Key: "authorized_at", Value: time.Unix(ext.AuthorizedAt, 0).UTC().Format(time.RFC3339)},
+		)})
 	}
-	if kept == nil {
-		kept = []string{}
-	}
-	return []toon.Field{{Key: "recorded", Value: toon.NewObject(
-		toon.Field{Key: "fixed", Value: fixed},
-		toon.Field{Key: "ignored", Value: ignored},
-		toon.Field{Key: "kept", Value: kept},
-	)}}
+	return fields
 }
 
 // renderDriveResult prints the run snapshot plus one of: the active gate (exit
@@ -1539,7 +1574,7 @@ func renderDriveResultWithRemote(cmd *cobra.Command, run *ipc.RunInfo, ciReady b
 	}
 
 	if gate, ok := rv.awaitingStep(); ok {
-		fields = append(fields, gateFieldsForRun(gate, runID)...)
+		fields = append(fields, gateFieldsForRunWithExtra(gate, runID, rv.ReviewExtraFixRound != nil)...)
 		emitDoc(cmd, fields...)
 		return nil
 	}
@@ -1642,8 +1677,8 @@ func successReportHelp(fixes []fixRow) []string {
 const legacyApprovalReasonRefusal = "an approval reason applies only to Test approval"
 
 func newAxiRespondCmd() *cobra.Command {
-	var action, step, findings, ignore, instructions, instructionsFile, addFinding, addFindingFile, reason, runID, intent, intentFile string
-	var autoYes bool
+	var action, step, findings, ignore, instructions, instructionsFile, addFinding, addFindingFile, reason, runID, intent, intentFile, authorizedBy string
+	var autoYes, allowExtraFixRound bool
 	var wait time.Duration
 
 	cmd := &cobra.Command{
@@ -1662,6 +1697,13 @@ func newAxiRespondCmd() *cobra.Command {
 			"--ignore is refused too: reverting an applied fix is out of scope for a gate\n" +
 			"response. The recorded dispositions (fixed, ignored, kept) are echoed in the\n" +
 			"output.\n\n" +
+			"When a Review gate is parked at review.max_fix_rounds exhausted, a supervisor\n" +
+			"may authorize ONE scoped extra fix round inside the same run with:\n" +
+			"  --action fix --allow-extra-fix-round --authorized-by <who> --reason \"<why>\" --findings <id1,id2>\n" +
+			"Only the named open finding IDs are sent to the fixer and the subsequent\n" +
+			"re-review scopes strictly to that fix; remaining non-named findings stay\n" +
+			"leftover and go into the PR review section as today. Allowed at most once per\n" +
+			"run, never automatic, and cannot be combined with --yes or --add-finding.\n\n" +
 			"With --action abort, the operator rejects the parked gate: the round is\n" +
 			"recorded as declined, the step fails as \"aborted by user: <reason>\", and the\n" +
 			"run ends failed. --reason is required and is kept in the step error and the\n" +
@@ -1692,25 +1734,29 @@ func newAxiRespondCmd() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return trackAxiSurface("axi-respond", "/axi/respond", telemetry.Fields{
-				"action":   sanitizeAxiTelemetryAction(action),
-				"auto_yes": autoYes,
+				"action":                sanitizeAxiTelemetryAction(action),
+				"auto_yes":              autoYes,
+				"allow_extra_fix_round": allowExtraFixRound,
 			}, func() error {
 				return runAxiRespond(cmd, respondArgs{
-					action:           action,
-					step:             step,
-					findings:         findings,
-					ignore:           ignore,
-					instructions:     instructions,
-					instructionsFile: instructionsFile,
-					addFinding:       addFinding,
-					addFindingFile:   addFindingFile,
-					reason:           reason,
-					autoYes:          autoYes,
-					wait:             wait,
-					runID:            strings.TrimSpace(runID),
-					runFlagSet:       cmd.Flags().Changed("run"),
-					intent:           intent,
-					intentFile:       intentFile,
+					action:             action,
+					step:               step,
+					findings:           findings,
+					ignore:             ignore,
+					instructions:       instructions,
+					instructionsFile:   instructionsFile,
+					addFinding:         addFinding,
+					addFindingFile:     addFindingFile,
+					reason:             reason,
+					autoYes:            autoYes,
+					allowExtraFixRound: allowExtraFixRound,
+					authorizedBy:       authorizedBy,
+					authorizedBySet:    cmd.Flags().Changed("authorized-by"),
+					wait:               wait,
+					runID:              strings.TrimSpace(runID),
+					runFlagSet:         cmd.Flags().Changed("run"),
+					intent:             intent,
+					intentFile:         intentFile,
 				})
 			})
 		},
@@ -1720,11 +1766,13 @@ func newAxiRespondCmd() *cobra.Command {
 	cmd.Flags().StringVar(&intentFile, "intent-file", "", "read the corrected run intent from a file (with --action correct-intent; exclusive with --intent)")
 	cmd.Flags().StringVar(&runID, "run", "", "answer this run id directly, without resolving the current branch or worktree")
 	cmd.Flags().StringVar(&step, "step", "", "step to respond to (default: the step awaiting approval)")
-	cmd.Flags().StringVar(&findings, "findings", "", "comma-separated finding IDs to fix (with --action fix)")
+	cmd.Flags().StringVar(&findings, "findings", "", "comma-separated finding IDs to fix (with --action fix; required with --allow-extra-fix-round)")
 	cmd.Flags().StringVar(&ignore, "ignore", "", "comma-separated finding IDs to decline (with --action fix); every finding the gate shows must be in --findings or --ignore unless an earlier round of this step already decided it, and a finding that round chose to fix cannot be declined")
 	cmd.Flags().StringVar(&instructions, "instructions", "", "guidance applied to selected findings; '-' reads stdin (exclusive with --instructions-file)")
 	cmd.Flags().StringVar(&instructionsFile, "instructions-file", "", "read fix guidance from a file (exclusive with --instructions)")
-	cmd.Flags().StringVar(&reason, "reason", "", "reason preserved with a Test approval exception (--step test --action approve; required to approve over a failing test command, a no-go verdict, or an unfixed error finding), and required with --action abort")
+	cmd.Flags().StringVar(&reason, "reason", "", "reason preserved with a Test approval exception (--step test --action approve; required to approve over a failing test command, a no-go verdict, or an unfixed error finding), required with --action abort, and required with --allow-extra-fix-round")
+	cmd.Flags().BoolVar(&allowExtraFixRound, "allow-extra-fix-round", false, "authorize one supervisor-approved extra Review fix round after review.max_fix_rounds is exhausted (at most once per run; requires --action fix, --findings, --authorized-by, and --reason)")
+	cmd.Flags().StringVar(&authorizedBy, "authorized-by", "", "supervisor or operator identity authorizing --allow-extra-fix-round (required with --allow-extra-fix-round)")
 	cmd.Flags().StringVar(&addFinding, "add-finding", "", "JSON finding object to add and fix; '-' reads stdin (exclusive with --add-finding-file)")
 	cmd.Flags().StringVar(&addFindingFile, "add-finding-file", "", "read JSON finding object from a file (exclusive with --add-finding)")
 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve subsequent eligible gates until a decision point or outcome; an ask-user finding, a protected-path or Test unvalidated-work refusal, and a Test failure require an explicit response, and an open review question requires `axi answer`")
@@ -1733,21 +1781,24 @@ func newAxiRespondCmd() *cobra.Command {
 }
 
 type respondArgs struct {
-	action           string
-	step             string
-	findings         string
-	ignore           string
-	instructions     string
-	instructionsFile string
-	addFinding       string
-	addFindingFile   string
-	reason           string
-	autoYes          bool
-	wait             time.Duration
-	runID            string
-	runFlagSet       bool
-	intent           string
-	intentFile       string
+	action             string
+	step               string
+	findings           string
+	ignore             string
+	instructions       string
+	instructionsFile   string
+	addFinding         string
+	addFindingFile     string
+	reason             string
+	autoYes            bool
+	allowExtraFixRound bool
+	authorizedBy       string
+	authorizedBySet    bool
+	wait               time.Duration
+	runID              string
+	runFlagSet         bool
+	intent             string
+	intentFile         string
 }
 
 func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
@@ -1775,6 +1826,30 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 	default:
 		return emitError(cmd, 2, fmt.Sprintf("unknown action %q", ra.action),
 			"Valid actions: approve, fix, skip, abort, complete-coverage, correct-intent")
+	}
+	if ra.authorizedBySet && !ra.allowExtraFixRound {
+		return emitError(cmd, 2, "--authorized-by applies only to --allow-extra-fix-round")
+	}
+	if ra.allowExtraFixRound {
+		extraHelp := "Run `" + respondCmd + ` --action fix --allow-extra-fix-round --authorized-by <who> --reason "<why>" --findings <id1,id2>` + "`"
+		if act != types.ActionFix {
+			return emitError(cmd, 2, "--allow-extra-fix-round applies only to --action fix", extraHelp)
+		}
+		if ra.autoYes {
+			return emitError(cmd, 2, "--allow-extra-fix-round cannot be combined with --yes: an extra fix round is an explicit supervisor authorization and never auto-resolves subsequent gates", extraHelp)
+		}
+		if strings.TrimSpace(ra.authorizedBy) == "" {
+			return emitError(cmd, 2, "--allow-extra-fix-round requires --authorized-by <who> naming who authorized the extra fix round", extraHelp)
+		}
+		if strings.TrimSpace(ra.reason) == "" {
+			return emitError(cmd, 2, "--allow-extra-fix-round requires --reason <why> explaining why the extra fix round is authorized", extraHelp)
+		}
+		if len(splitCSV(ra.findings)) == 0 {
+			return emitError(cmd, 2, "--allow-extra-fix-round requires --findings <id,...> naming the open finding ID(s) to fix", extraHelp)
+		}
+		if ra.addFinding != "" || ra.addFindingFile != "" || cmd.Flags().Changed("add-finding") || cmd.Flags().Changed("add-finding-file") {
+			return emitError(cmd, 2, "--allow-extra-fix-round cannot add new findings; name existing open finding IDs in --findings", extraHelp)
+		}
 	}
 	if act == types.ActionCompleteCoverage && (ra.autoYes || ra.findings != "" || ra.ignore != "" || ra.instructions != "" || ra.addFinding != "" || ra.reason != "") {
 		return emitError(cmd, 2, "complete-coverage cannot approve subsequent gates or change findings")
@@ -1898,8 +1973,13 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 			return emitError(cmd, 2, "--action abort requires --reason <text>: the rejection is recorded with the operator's reason",
 				"Run `"+respondCmd+" --action abort --reason \"why this gate is rejected\"`")
 		}
+	} else if ra.allowExtraFixRound {
+		if stepName != types.StepReview {
+			return emitError(cmd, 2, "--allow-extra-fix-round applies only to a parked Review")
+		}
+		reason = strings.TrimSpace(reason)
 	} else if ra.reason != "" && (act != types.ActionApprove || stepName != types.StepTest) {
-		return emitError(cmd, 2, "--reason applies only to --action approve on the Test step, or to --action abort")
+		return emitError(cmd, 2, "--reason applies only to --action approve on the Test step, --action abort, or --allow-extra-fix-round")
 	}
 	if act == types.ActionCompleteCoverage && stepName != types.StepReview {
 		return emitError(cmd, 2, "complete-coverage applies only to a parked Review")
@@ -1958,6 +2038,21 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 			Step:            stepName,
 			Action:          act,
 			CorrectedIntent: correctedIntent,
+		})
+	} else if ra.allowExtraFixRound {
+		result, err = sendRespondParams(env.client, &ipc.RespondParams{
+			Origin:                 types.ResponseOriginInteractive,
+			RunID:                  runID,
+			Step:                   stepName,
+			Action:                 act,
+			FindingIDs:             findingIDs,
+			IgnoreFindingIDs:       ignoreIDs,
+			Instructions:           instructions,
+			InstructionsFromDriver: len(instructions) > 0,
+			ExtraFixRound: &ipc.ExtraFixRoundAuth{
+				AuthorizedBy: strings.TrimSpace(ra.authorizedBy),
+				Reason:       reason,
+			},
 		})
 	} else {
 		result, err = sendRespond(env.client, runID, stepName, act, findingIDs, ignoreIDs, instructions, added, reason, types.ResponseOriginInteractive, coverage)

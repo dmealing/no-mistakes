@@ -137,10 +137,11 @@ type runView struct {
 	// live check (see pipeline.ApprovalOverrideVerifier). outcomeForRun uses
 	// it to keep a deliberate override from reading identically to a
 	// genuinely green run in agent-facing output.
-	CIOverrideReason   string
-	TestOverrideReason string
-	RetryOf            *ipc.RunRetryInfo
-	RetriedBy          string
+	CIOverrideReason    string
+	TestOverrideReason  string
+	RetryOf             *ipc.RunRetryInfo
+	RetriedBy           string
+	ReviewExtraFixRound *ipc.ReviewExtraFixRoundInfo
 	// LocalCI is true when the CI step was skipped because CI is local
 	// (ci_mode: local), so no forge checks exist to wait for.
 	LocalCI bool
@@ -152,19 +153,20 @@ func runViewFromIPC(r *ipc.RunInfo) runView {
 
 func runViewFromIPCForRemote(r *ipc.RunInfo, remoteURL string) runView {
 	rv := runView{
-		ID:                 r.ID,
-		Branch:             r.Branch,
-		Status:             string(r.Status),
-		HeadSHA:            r.HeadSHA,
-		CIReady:            r.CIReady,
-		CIReadyNoCI:        r.CIReadyNoCI,
-		AwaitingAgentSince: r.AwaitingAgentSince,
-		CIOverrideReason:   r.CIOverrideReason,
-		TestOverrideReason: r.TestOverrideReason,
-		PiProfile:          r.PiProfile,
-		VerificationPlan:   r.VerificationPlan,
-		RetryOf:            r.RetryOf,
-		RetriedBy:          r.RetriedBy,
+		ID:                  r.ID,
+		Branch:              r.Branch,
+		Status:              string(r.Status),
+		HeadSHA:             r.HeadSHA,
+		CIReady:             r.CIReady,
+		CIReadyNoCI:         r.CIReadyNoCI,
+		AwaitingAgentSince:  r.AwaitingAgentSince,
+		CIOverrideReason:    r.CIOverrideReason,
+		TestOverrideReason:  r.TestOverrideReason,
+		PiProfile:           r.PiProfile,
+		VerificationPlan:    r.VerificationPlan,
+		RetryOf:             r.RetryOf,
+		RetriedBy:           r.RetriedBy,
+		ReviewExtraFixRound: r.ReviewExtraFixRound,
 	}
 	if payload, err := quotarouting.ParseRecord(r.QuotaRouting); err != nil {
 		slog.Warn("run carries an unreadable quota routing record", "run", r.ID, "error", err)
@@ -266,9 +268,19 @@ func runViewFromDB(r *db.Run, steps []*db.StepResult, database *db.DB) runView {
 		rv.Steps = append(rv.Steps, sv)
 	}
 	remoteURL := ""
-	if database != nil && r != nil && r.RepoID != "" {
-		if repo, err := database.GetRepo(r.RepoID); err == nil && repo != nil {
-			remoteURL = repo.UpstreamURL
+	if database != nil && r != nil {
+		if extra, err := database.GetReviewExtraFixRound(r.ID); err == nil && extra != nil {
+			rv.ReviewExtraFixRound = &ipc.ReviewExtraFixRoundInfo{
+				AuthorizedBy: extra.AuthorizedBy,
+				Reason:       extra.Reason,
+				FindingIDs:   append([]string(nil), extra.FindingIDs...),
+				AuthorizedAt: extra.AuthorizedAt,
+			}
+		}
+		if r.RepoID != "" {
+			if repo, err := database.GetRepo(r.RepoID); err == nil && repo != nil {
+				remoteURL = repo.UpstreamURL
+			}
 		}
 	}
 	rv.LocalCI = localCISkipped(rv.Steps, remoteURL)
@@ -578,6 +590,14 @@ func runObjectFieldWithKey(key string, rv runView) toon.Field {
 	if rv.RetriedBy != "" {
 		fields = append(fields, toon.Field{Key: "retried_by", Value: rv.RetriedBy})
 	}
+	if ext := rv.ReviewExtraFixRound; ext != nil {
+		fields = append(fields, toon.Field{Key: "review_extra_fix_round", Value: toon.NewObject(
+			toon.Field{Key: "authorized_by", Value: ext.AuthorizedBy},
+			toon.Field{Key: "reason", Value: ext.Reason},
+			toon.Field{Key: "findings", Value: ext.FindingIDs},
+			toon.Field{Key: "authorized_at", Value: time.Unix(ext.AuthorizedAt, 0).UTC().Format(time.RFC3339)},
+		)})
+	}
 	if p := rv.VerificationPlan; p != nil {
 		fields = append(fields, toon.Field{Key: "verification_plan", Value: toon.NewObject(
 			toon.Field{Key: "path", Value: p.Path},
@@ -720,6 +740,10 @@ func gateFields(gate stepView) []toon.Field {
 // gateFieldsForRun renders the gate with every follow-up command that accepts
 // --run carrying runID, so a caller that selected the run by id keeps naming it.
 func gateFieldsForRun(gate stepView, runID string) []toon.Field {
+	return gateFieldsForRunWithExtra(gate, runID, false)
+}
+
+func gateFieldsForRunWithExtra(gate stepView, runID string, extraFixRoundUsed bool) []toon.Field {
 	respond := "no-mistakes axi respond" + runFlag(runID)
 	coverageHelp := "Run `" + respond + " --action complete-coverage` to review only the remaining paths using stored coverage for this source"
 	abort := "`no-mistakes axi abort" + runFlag(runID) + "`"
@@ -735,11 +759,18 @@ func gateFieldsForRun(gate stepView, runID string) []toon.Field {
 	if pipeline.HasReviewFixRoundLimit(gate.FindingsJSON) {
 		next := "Inspect the remaining findings, then explicitly run `" + respond + " --action approve` to accept them, or abort the run. A new run gets a new budget; changing config does not extend this run."
 		if intentRefusal {
-			next = "Approve and Skip are rejected by the intent-conformance finding. When the intent itself was wrong, run " + correctIntent + " to review it again in this run against a corrected --intent (it spends no fix round); otherwise only " + abort + " remains. A new run gets a new budget; changing config does not extend this run."
+			next = "Approve and Skip are rejected by the intent-conformance finding. When the intent itself was wrong, run " + correctIntent + " to review it again in this run against a corrected --intent (it spends no fix round), or run " + abort + " to stop the run. A new run gets a new budget; changing config does not extend this run."
 		}
 		help = []string{
 			"The total Review fix-round budget is exhausted; further fix requests are refused and automatic resolvers leave this gate parked. Remaining findings are unchanged.",
 			next,
+		}
+		if !pipeline.HasProtectedPathRefusal(gate.FindingsJSON) {
+			if extraFixRoundUsed {
+				help = append(help, "The one supervisor-authorized extra fix round for this run has already been used; no further fix rounds are allowed.")
+			} else {
+				help = append(help, "Or a supervisor may authorize one scoped extra fix round inside this run: `"+respond+" --action fix --allow-extra-fix-round --authorized-by <who> --reason \"<why>\" --findings <ids>`")
+			}
 		}
 	}
 	if pipeline.CanContinueReviewCoverage(types.StepName(gate.Name), gate.FindingsJSON) {

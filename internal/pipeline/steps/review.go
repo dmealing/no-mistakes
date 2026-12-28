@@ -151,6 +151,10 @@ func (s *ReviewStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome,
 	var fixSummary string
 	if sctx.Fixing && !sctx.SkipFixExecution {
 		previousFindings := sanitizedPreviousFindingsForPrompt(sctx.PreviousFindings)
+		extraFixScopeClause := ""
+		if sctx.ExtraFixRound != nil {
+			extraFixScopeClause = fmt.Sprintf("\n- Supervisor-authorized extra fix round: fix ONLY the named finding(s) below (%s); leave all other unselected/leftover findings untouched.\n", strings.Join(sctx.ExtraFixRound.FindingIDs, ", "))
+		}
 		historySection := executionContextPromptSection(sctx.WorkDir) + roundHistoryPromptSection(sctx) + userIntentPromptSection(sctx) + planSection + testguidance.Rule
 		fixPrompt := fmt.Sprintf(
 			`Investigate previous review findings and address legitimate ones.
@@ -178,7 +182,7 @@ Rules:
 - After all fixes are applied, run at most one quick check limited to your fixes (at most 2 minutes total): a fast compile/syntax check or a targeted single-file test for the new or edited assertions. If that quick check fails because of your fix, correct the fix and re-run only that quick check before handing back.
 - Do NOT run full test suites, multi-file or package-wide test loops, integration tests, E2E/Playwright tests, Docker/container tests, `+"`mvn verify`"+`, lint suites, background jobs (`+"`run_in_background`"+`), or `+"`sleep`"+` waits during this fix round. The dedicated `+"`test`"+` and `+"`lint`"+` steps follow immediately after review and own full test and lint verification.
 - If the tool needed for that verification is missing, still apply every fix you intended and skip the unavailable verification. Never make fewer edits, or none, because verification is unavailable.
-- Return JSON with a "summary" field when you are done. Add a "verification_blocked" field, naming the missing tool and why verification could not run, only when the verification you intended could not run; otherwise omit it.
+- Return JSON with a "summary" field when you are done. Add a "verification_blocked" field, naming the missing tool and why verification could not run, only when the verification you intended could not run; otherwise omit it.%s
 %s%s
 
 %s
@@ -191,6 +195,7 @@ Previous review findings to address:
 			reviewScope,
 			baseBranch,
 			ignorePatterns,
+			extraFixScopeClause,
 			fixSummaryRules(sctx, types.StepReview),
 			historySection,
 			fixEstimatePromptLine(sctx.PreviousFindings),
@@ -285,7 +290,9 @@ Previous review findings to address:
 	}
 	coverageSection := reviewCoverageSection(reviewable)
 	if delta != nil {
-		coverageSection = reviewCoverageChecklist(delta.asked, "computed by the pipeline: the reviewable files the fix changed or open findings name, plus any the previous round did not cover") + deltaRereviewSection(delta)
+		coverageSection = reviewCoverageChecklist(delta.asked, "computed by the pipeline: the reviewable files the fix changed or open findings name, plus any the previous round did not cover") + deltaRereviewSectionFor(delta, sctx.ExtraFixRound)
+	} else if sctx.ExtraFixRound != nil {
+		coverageSection += fmt.Sprintf("\nSupervisor-authorized extra fix round re-review:\n- This re-review checks only the extra fix round authorized for finding(s) %s. Verify that those named finding(s) are resolved without breaking callers or sibling sites; do not re-review or re-raise unselected leftover findings outside this fix.\n", strings.Join(sctx.ExtraFixRound.FindingIDs, ", "))
 	}
 
 	// Ask agent to review. This fresh deadline is invocation-owned: a

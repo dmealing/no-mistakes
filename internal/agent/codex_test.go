@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -136,6 +137,15 @@ func TestCodexAgent_BuildArgs_WithOutputSchema(t *testing.T) {
 	}
 }
 
+// writeExecutableFixture writes a fake agent binary while holding ForkLock, so
+// a parallel test cannot fork a child that inherits the write descriptor and
+// makes the following exec fail with "text file busy".
+func writeExecutableFixture(path, script string) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, []byte(script), 0o755)
+}
+
 func writeFakeCodex(t *testing.T, dir, posixScript, windowsScript string) string {
 	t.Helper()
 
@@ -147,7 +157,7 @@ func writeFakeCodex(t *testing.T, dir, posixScript, windowsScript string) string
 	}
 
 	bin := filepath.Join(dir, name)
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	if err := writeExecutableFixture(bin, script); err != nil {
 		t.Fatalf("write fake codex: %v", err)
 	}
 	return bin

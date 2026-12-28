@@ -83,6 +83,12 @@ type StepContext struct {
 	CarriedFindings  string
 	PreviousFindings string // JSON findings selected for the current fix round
 	DeferredFindings string // JSON findings left unselected when the current fix round began
+	// ExtraFixRound is non-nil only during the single supervisor-authorized
+	// extra Review fix round after review.max_fix_rounds is exhausted. When
+	// set, the fixer addresses only PreviousFindings (the named finding IDs)
+	// and the post-fix delta re-review scopes strictly to that fix rather than
+	// re-reviewing unselected leftover findings.
+	ExtraFixRound *db.ReviewExtraFixRound
 	// AutoFixRound is true when the automatic fix loop, not a human response,
 	// started the current fix round. Only then do DeferredFindings hold
 	// findings nobody has decided on: a human fix response accounts for every

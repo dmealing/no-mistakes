@@ -312,6 +312,27 @@ type RespondParams struct {
 	// CorrectedIntent is the replacement run intent a correct-intent response
 	// carries to a parked Review. Empty for every other action.
 	CorrectedIntent string `json:"corrected_intent,omitempty"`
+	// ExtraFixRound carries a supervisor's explicit authorization for the
+	// single extra Review fix round allowed once review.max_fix_rounds is
+	// exhausted. Only valid with ActionFix on a parked Review gate.
+	ExtraFixRound *ExtraFixRoundAuth `json:"extra_fix_round,omitempty"`
+}
+
+// ExtraFixRoundAuth identifies who authorized an extra Review fix round and
+// why. Both fields are required and persisted durably with the run.
+type ExtraFixRoundAuth struct {
+	AuthorizedBy string `json:"authorized_by"`
+	Reason       string `json:"reason"`
+}
+
+// ReviewExtraFixRoundInfo is the durable audit record exposed on run snapshots
+// and respond echoes once a run has used its supervisor-authorized extra
+// Review fix round.
+type ReviewExtraFixRoundInfo struct {
+	AuthorizedBy string   `json:"authorized_by"`
+	Reason       string   `json:"reason"`
+	FindingIDs   []string `json:"finding_ids"`
+	AuthorizedAt int64    `json:"authorized_at"`
 }
 
 type CoverageBinding struct {
@@ -440,8 +461,9 @@ type RespondResult struct {
 	// applied fix is out of scope for a gate response, so the response was
 	// refused; a machine caller corrects it by omitting those findings to keep
 	// the earlier decision.
-	DeclinedEarlierFix []string `json:"declined_earlier_fix,omitempty"`
-	Help               string   `json:"help,omitempty"`
+	DeclinedEarlierFix []string                 `json:"declined_earlier_fix,omitempty"`
+	Help               string                   `json:"help,omitempty"`
+	ExtraFixRound      *ReviewExtraFixRoundInfo `json:"extra_fix_round,omitempty"`
 }
 
 // AnswerReviewQuestionParams records one operator answer to a question the
@@ -558,6 +580,9 @@ type RunInfo struct {
 	// RetriedBy names the run that continued this failed run.
 	RetryOf   *RunRetryInfo `json:"retry_of,omitempty"`
 	RetriedBy string        `json:"retried_by,omitempty"`
+	// ReviewExtraFixRound records the single supervisor-authorized extra
+	// Review fix round granted for this run, if any.
+	ReviewExtraFixRound *ReviewExtraFixRoundInfo `json:"review_extra_fix_round,omitempty"`
 	// StateRev is the monotonic run-state revision this snapshot is at least
 	// as new as. It is sampled before the database read, so every event at or
 	// below it is already reflected here and every event above it still

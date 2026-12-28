@@ -84,6 +84,9 @@ type approvalResponse struct {
 	// recorded as a decision: without the list the executor cannot tell an
 	// explicit all-ignored response from a gate with nothing to decide.
 	ignoreFindingIDs []string
+	// extraFixRound is non-nil when this fix response granted the single
+	// supervisor-authorized extra Review fix round for the run.
+	extraFixRound *db.ReviewExtraFixRound
 }
 
 // Executor runs pipeline steps sequentially and coordinates approval interactions.
@@ -355,6 +358,9 @@ type ResponseOptions struct {
 	// CorrectedIntent is the replacement intent an ActionCorrectIntent
 	// response carries. Every other action must leave it empty.
 	CorrectedIntent string
+	// ExtraFixRound carries explicit supervisor authorization for the single
+	// extra Review fix round allowed after review.max_fix_rounds is exhausted.
+	ExtraFixRound *ExtraFixRoundAuthorization
 }
 
 // RespondWithOverrides is like Respond but also carries explicit declines,
@@ -401,6 +407,9 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		return RespondDispositions{}, fmt.Errorf("unrecognized approval action %q (valid: approve, fix, skip, abort, answer, complete-coverage, correct-intent)", action)
 	}
 	if err := validateCorrectedIntentResponse(step, action, option.CorrectedIntent, findingIDs, ignoreFindingIDs, instructions, addedFindings, e.config); err != nil {
+		return RespondDispositions{}, err
+	}
+	if err := validateExtraFixRoundRequest(step, action, option.Origin, option.ExtraFixRound, findingIDs, addedFindings); err != nil {
 		return RespondDispositions{}, err
 	}
 	e.mu.Lock()
@@ -481,19 +490,63 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 			e.mu.Unlock()
 			return RespondDispositions{}, refusal
 		}
+		var extraRecord *db.ReviewExtraFixRound
 		if step == types.StepReview && e.db != nil && e.waitingStepResultID != "" {
-			limit, err := e.reviewFixRoundLimit(e.waitingStepResultID)
+			runID, limit, err := e.reviewFixRoundBudget(e.waitingStepResultID)
 			if err != nil {
 				e.mu.Unlock()
 				return RespondDispositions{}, fmt.Errorf("read Review fix-round budget: %w", err)
 			}
-			if used := reviewFixRoundCount(rounds); limit > 0 && used >= limit {
-				refusal := reviewFixRoundLimitRefusal(used, limit, e.waitingFindings)
+			existingExtra, err := e.db.GetReviewExtraFixRound(runID)
+			if err != nil {
 				e.mu.Unlock()
-				return RespondDispositions{}, refusal
+				return RespondDispositions{}, fmt.Errorf("read extra Review fix-round audit: %w", err)
+			}
+			used := reviewFixRoundCount(rounds)
+			if option.ExtraFixRound == nil {
+				if limit > 0 && used >= limit {
+					refusal := reviewFixRoundLimitRefusal(used, limit, e.waitingFindings, existingExtra != nil)
+					e.mu.Unlock()
+					return RespondDispositions{}, refusal
+				}
+			} else {
+				if HasProtectedPathRefusal(e.waitingFindings) {
+					e.mu.Unlock()
+					return RespondDispositions{}, &RespondRefusal{
+						Message: "cannot authorize an extra Review fix round while a protected-path refusal is active",
+						Help:    reviewFixRoundLimitRefusal(used, limit, e.waitingFindings, existingExtra != nil).Help,
+					}
+				}
+				if limit <= 0 || used < limit {
+					e.mu.Unlock()
+					return RespondDispositions{}, &RespondRefusal{
+						Message: fmt.Sprintf("Review fix-round budget is not exhausted (%d/%d used); an extra fix round is only for a Review parked at its round limit", used, limit),
+						Help:    "Use ordinary `no-mistakes axi respond --action fix --findings <ids> [--ignore <ids>]` without --allow-extra-fix-round.",
+					}
+				}
+				if existingExtra != nil {
+					e.mu.Unlock()
+					return RespondDispositions{}, &RespondRefusal{
+						Message: fmt.Sprintf("extra_fix_round_already_used: an extra Review fix round was already authorized for this run by %s for findings %s; at most one extra fix round is allowed per run", existingExtra.AuthorizedBy, strings.Join(existingExtra.FindingIDs, ",")),
+						Help:    reviewFixRoundLimitRefusal(used, limit, e.waitingFindings, true).Help,
+					}
+				}
+				extraRecord = &db.ReviewExtraFixRound{
+					RunID:        runID,
+					StepResultID: e.waitingStepResultID,
+					RoundID:      e.waitingRoundID,
+					AuthorizedBy: strings.TrimSpace(option.ExtraFixRound.AuthorizedBy),
+					Reason:       strings.TrimSpace(option.ExtraFixRound.Reason),
+				}
 			}
 		}
-		split, err := splitFixResponse(e.waitingFindings, rounds, findingIDs, ignoreFindingIDs)
+		var split RespondDispositions
+		var err error
+		if extraRecord != nil {
+			split, err = splitExtraFixResponse(e.waitingFindings, rounds, findingIDs, ignoreFindingIDs)
+		} else {
+			split, err = splitFixResponse(e.waitingFindings, rounds, findingIDs, ignoreFindingIDs)
+		}
 		if err != nil {
 			e.mu.Unlock()
 			return RespondDispositions{}, err
@@ -531,7 +584,16 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
 		// under fixed and not also under kept.
 		var restoredGateIDs []string
 		response, restoredGateIDs = restorePendingDecision(response, previous, e.waitingFindings)
-		if err := e.persistResponseDecision(step, response, previous); err != nil {
+		if extraRecord != nil {
+			extraRecord.FindingIDs = append([]string(nil), split.Fixed...)
+			saved, err := e.persistExtraFixRoundDecision(step, response, previous, *extraRecord)
+			if err != nil {
+				e.mu.Unlock()
+				return RespondDispositions{}, err
+			}
+			response.extraFixRound = saved
+			dispositions.ExtraFixRound = saved
+		} else if err := e.persistResponseDecision(step, response, previous); err != nil {
 			e.mu.Unlock()
 			return RespondDispositions{}, err
 		}
@@ -813,6 +875,12 @@ type stepExecutionState struct {
 	executionMS            int64
 	currentRoundID         string
 	selectedOutstandingIDs []string
+	// pendingVerificationIDs overrides the initial verification set when
+	// resuming a strictly scoped supervisor-authorized extra fix round, so
+	// earlier unselected leftover findings are never silently cleared by
+	// carried delta-review coverage.
+	pendingVerificationIDs []string
+	extraFixRound          *db.ReviewExtraFixRound
 	// outstandingFindings is the review step's append-only set of findings that
 	// are not yet positively resolved or explicitly decided. It is persisted as
 	// the parked round's findings_json, so recovering a parked gate restores the
@@ -1149,6 +1217,10 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 				// remapped user-added finding from the outstanding set.
 				newSelectedIDs := combineSelectedFindingIDs(response.findingIDs, selectedForPersistence)
 				selectedOutstandingIDs = combineFindingIDLists(gate.selectedOutstandingIDs, newSelectedIDs)
+				if response.extraFixRound != nil {
+					state.extraFixRound = response.extraFixRound
+					state.pendingVerificationIDs = newSelectedIDs
+				}
 			}
 			if dbErr := e.db.StartStepFixRound(gate.stepResult.ID, e.autoFixLimit(gate.step.Name())); dbErr != nil {
 				return e.failRun(run, repo, fmt.Errorf("mark recovered step %s fixing: %w", gate.step.Name(), dbErr), ctx)
@@ -1549,7 +1621,11 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 	selectedOutstandingIDs := state.selectedOutstandingIDs
 	if carryFindings {
 		outstandingFindings = excludeFindingsJSON(state.outstandingFindings, []string{types.FindingIDReviewFixRoundsExhausted, types.FindingIDReviewRoundCapNotes, types.FindingIDReviewCarried, types.FindingIDGatePolicyNotes})
-		pendingVerificationIDs = append([]string(nil), state.selectedOutstandingIDs...)
+		if state.extraFixRound != nil {
+			pendingVerificationIDs = append([]string(nil), state.pendingVerificationIDs...)
+		} else {
+			pendingVerificationIDs = append([]string(nil), state.selectedOutstandingIDs...)
+		}
 		// An answer round is a round type the append-only set was not written
 		// for, and it does NOT earn pending-verification entries. A fix round
 		// earns those when a selection is DISPATCHED to the fixer, because the
@@ -1639,6 +1715,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		CarriedFindings:      answerRoundCarriedFindings(state.answering, outstandingFindings),
 		PreviousFindings:     state.previousFindings,
 		DeferredFindings:     state.deferredFindings,
+		ExtraFixRound:        state.extraFixRound,
 		Log:                  writeLog,
 		LogChunk:             writeLogChunk,
 		LogFile: func(text string) {
@@ -1884,13 +1961,19 @@ rounds:
 			budgetNotice = false
 		}
 		if budgetNotice {
+			extraUsed := sctx.ExtraFixRound != nil
+			if !extraUsed && e.db != nil && run != nil {
+				if rec, err := e.db.GetReviewExtraFixRound(run.ID); err == nil && rec != nil {
+					extraUsed = true
+				}
+			}
 			var err error
-			effectiveFindings, err = appendReviewFixRoundLimit(effectiveFindings, reviewFixRounds, maxReviewFixRounds)
+			effectiveFindings, err = appendReviewFixRoundLimitWithExtra(effectiveFindings, reviewFixRounds, maxReviewFixRounds, extraUsed)
 			if err != nil {
 				return false, "", fmt.Errorf("report exhausted Review budget: %w", err)
 			}
 			outcome.NeedsApproval = true
-			writeLog(reviewFixRoundLimitMessage(reviewFixRounds, maxReviewFixRounds))
+			writeLog(reviewFixRoundLimitMessageWithExtra(reviewFixRounds, maxReviewFixRounds, extraUsed))
 		}
 
 		// After its first round, a Review whose only remaining findings are
@@ -2037,6 +2120,7 @@ rounds:
 			sctx.AutoFixRound = true
 			sctx.FinalizingAnswers = false
 			sctx.SkipFixExecution = false
+			sctx.ExtraFixRound = nil
 			sctx.PreviousFindings = fixableFindings
 			sctx.DeferredFindings = excludeFindingsJSON(effectiveFindings, findingIDList(fixableFindings))
 			if carryFindings {
@@ -2184,7 +2268,12 @@ rounds:
 				// Fix - mark step as fixing, resume execution timer, re-execute.
 				phaseStart = time.Now()
 				selectedCount := selectedFindingCount(effectiveFindings, response.findingIDs)
-				writeLog(fmt.Sprintf("user-fix round starting after round %d (%d %s selected)", roundNum, selectedCount, pluralize(selectedCount, "finding", "findings")))
+				if response.extraFixRound != nil {
+					writeLog(fmt.Sprintf("supervisor-authorized extra fix round starting after round %d (authorized by %s: %s; %d %s selected: %s)",
+						roundNum, response.extraFixRound.AuthorizedBy, response.extraFixRound.Reason, selectedCount, pluralize(selectedCount, "finding", "findings"), strings.Join(response.extraFixRound.FindingIDs, ",")))
+				} else {
+					writeLog(fmt.Sprintf("user-fix round starting after round %d (%d %s selected)", roundNum, selectedCount, pluralize(selectedCount, "finding", "findings")))
+				}
 				if dbErr := e.db.StartStepFixRound(sr.ID, autoFixLimit); dbErr != nil {
 					slog.Warn("failed to start step fix round in db", "step", stepName, "error", dbErr)
 				}
@@ -2194,6 +2283,7 @@ rounds:
 				// round before it was an answer replay that suppressed one.
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
+				sctx.ExtraFixRound = response.extraFixRound
 				selectedFindings, mergedFindings, normalizedOutstanding, selectedForPersistence := normalizeFixSelection(effectiveFindings, response, carryFindings)
 				sctx.PreviousFindings = mergedFindings
 				sctx.DeferredFindings = excludeFindingsJSON(effectiveFindings, findingIDList(selectedFindings))
@@ -2206,7 +2296,14 @@ rounds:
 					// unresolved.
 					outstandingFindings = normalizedOutstanding
 					newPendingIDs := combineSelectedFindingIDs(response.findingIDs, selectedForPersistence)
-					pendingVerificationIDs = combineFindingIDLists(pendingVerificationIDs, newPendingIDs)
+					if response.extraFixRound != nil {
+						// Strictly scope verification to the supervisor-named
+						// findings so carried delta-review coverage can never
+						// silently clear unselected leftover findings.
+						pendingVerificationIDs = newPendingIDs
+					} else {
+						pendingVerificationIDs = combineFindingIDLists(pendingVerificationIDs, newPendingIDs)
+					}
 					selectedOutstandingIDs = combineFindingIDLists(selectedOutstandingIDs, newPendingIDs)
 				}
 				nextTrigger = "auto_fix"
@@ -2224,6 +2321,7 @@ rounds:
 				sctx.AutoFixRound = false
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
+				sctx.ExtraFixRound = nil
 				sctx.CoverageContinuation = response.coverageRound
 				sctx.PreviousFindings = ""
 				sctx.DeferredFindings = ""
@@ -2266,6 +2364,7 @@ rounds:
 				// fixer again would re-apply the same findings to already-fixed
 				// code.
 				sctx.SkipFixExecution = true
+				sctx.ExtraFixRound = nil
 				nextTrigger = "answer"
 				slog.Info("review answers received, re-executing", "step", stepName)
 				continue rounds
@@ -2293,6 +2392,7 @@ rounds:
 				sctx.AutoFixRound = false
 				sctx.FinalizingAnswers = false
 				sctx.SkipFixExecution = false
+				sctx.ExtraFixRound = nil
 				sctx.CoverageContinuation = nil
 				sctx.PreviousFindings = ""
 				sctx.DeferredFindings = ""
@@ -2447,6 +2547,38 @@ func (e *Executor) persistResponseDecision(step types.StepName, response approva
 		return fmt.Errorf("record the response's selection: %w", err)
 	}
 	return nil
+}
+
+func (e *Executor) persistExtraFixRoundDecision(step types.StepName, response approvalResponse, previous string, rec db.ReviewExtraFixRound) (*db.ReviewExtraFixRound, error) {
+	if e.db == nil || e.waitingRoundID == "" {
+		return nil, fmt.Errorf("record the extra fix round decision: no round is in flight for step %s", step)
+	}
+	_, _, _, persisted := normalizeFixSelection(e.waitingFindings, response, step == types.StepReview)
+	if previous != "" {
+		current, _ := types.ParseFindingsJSON(persisted)
+		prior, _ := types.ParseFindingsJSON(previous)
+		kept := types.ExcludeFindings(prior, findingIDList(persisted))
+		current.Items = append(current.Items, kept.Items...)
+		persisted, _ = types.MarshalFindingsJSON(current)
+	}
+	idsJSON := marshalFindingIDs(combineSelectedFindingIDs(response.findingIDs, persisted))
+	if idsJSON == "" {
+		return nil, &RespondRefusal{
+			Message: "an extra Review fix round requires --findings naming at least one open finding ID to fix",
+			Help:    extraFixRoundCommandHelp(),
+		}
+	}
+	saved, err := e.db.RecordExtraFixRoundDecision(e.waitingRoundID, &idsJSON, &persisted, response.origin, rec)
+	if err != nil {
+		if errors.Is(err, db.ErrReviewExtraFixRoundAlreadyUsed) {
+			return nil, &RespondRefusal{
+				Message: "extra_fix_round_already_used: an extra Review fix round was already authorized for this run; at most one extra fix round is allowed per run",
+				Help:    "Inspect the remaining findings and explicitly approve, skip, or abort. A new run gets a new budget; changing config does not extend this run.",
+			}
+		}
+		return nil, fmt.Errorf("record the extra fix round decision: %w", err)
+	}
+	return saved, nil
 }
 
 // restorePendingDecision folds the decision a re-parked round already recorded

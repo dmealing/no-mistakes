@@ -17,6 +17,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/triage"
+	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/spf13/cobra"
 )
 
@@ -760,6 +761,10 @@ const triageOverrideFlag = "triage-override"
 type newRunTriage struct {
 	fields   []toon.Field
 	override *triage.OverrideRecord
+	// noNewRun is true when the automatic post-merge check concluded HEAD is a
+	// clean merge (or nonprod/tests/docs-only conflict resolution) on top of
+	// the branch's last passed run and needs no new validation run.
+	noNewRun bool
 	// key and branch name this branch's hold-list entry, released once the
 	// run exists: the branch has entered validation. folded are the held
 	// fixes already merged into this head, dropped with it.
@@ -790,6 +795,9 @@ func checkTriageBeforeNewRun(cmd *cobra.Command, env *axiEnv, branch, headSHA, b
 	key := triage.ProjectKey(remote)
 	bundle := env.cfg.BundleForRemote(remote)
 	base, baseRef := triageBase(ctx, root, headSHA, "", baseBranch, env.repo)
+	if checkPostMergeBeforeNewRun(ctx, cmd, env, root, branch, baseRef, reason) {
+		return &newRunTriage{noNewRun: true}, nil
+	}
 	tierFor, scriptTier, scriptNote := triageTierFor(ctx, root, false)
 	res := triage.Check(ctx, triage.Input{
 		Dir: root, Head: headSHA, Branch: branch, Base: base, BaseRef: baseRef, TierFor: tierFor,
@@ -874,4 +882,75 @@ func recordNewRunTriage(cmd *cobra.Command, env *axiEnv, gate *newRunTriage, run
 	if err := triage.RecordOverride(env.p.Root(), rec); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not record the triage override in %s: %v\n", filepath.Join(env.p.Root(), triage.OverrideLogName), err)
 	}
+}
+
+// checkPostMergeBeforeNewRun runs the free triage --post-merge check
+// automatically before starting a new validation run on a branch whose latest
+// run already passed (completed / checks_passed). When HEAD is a clean merge
+// (or nonprod/tests/docs-only conflict resolution) on top of that validated
+// head, the repository has no require-no-mistakes workflow under
+// .github/workflows/*, and --triage-override is not passed, it emits the
+// "no new run" verdict and next steps and returns true so the caller stops
+// without starting a new run.
+func checkPostMergeBeforeNewRun(ctx context.Context, cmd *cobra.Command, env *axiEnv, root, branch, baseRef, overrideReason string) bool {
+	if overrideReason != "" {
+		return false
+	}
+	if env == nil || env.d == nil || env.repo == nil || strings.TrimSpace(branch) == "" {
+		return false
+	}
+	prev, err := env.d.GetLatestRunForBranch(env.repo.ID, branch)
+	if err != nil || prev == nil {
+		return false
+	}
+	if prev.Status != types.RunCompleted && prev.Status != types.RunChecksPassed {
+		return false
+	}
+	gated := strings.TrimSpace(prev.HeadSHA)
+	if gated == "" {
+		return false
+	}
+	if repoHasRequireNoMistakesWorkflow(root) {
+		return false
+	}
+	v, err := triage.PostMerge(ctx, root, gated, baseRef)
+	if err != nil || v.Regate {
+		return false
+	}
+	emitDoc(cmd,
+		toon.Field{Key: "post_merge", Value: v.Lines},
+		toon.Field{Key: "previous_passed_run", Value: prev.ID},
+		toon.Field{Key: "validated_head", Value: shortSHA(gated)},
+		toon.Field{Key: "verdict", Value: "no new run"},
+		toon.Field{Key: "help", Value: []string{
+			fmt.Sprintf("No new validation run is needed: HEAD is a clean merge (or nonprod/tests/docs-only conflict resolution) on top of passed run %s.", prev.ID),
+			"Run the repository's full local test suite; if green, push the merge to the PR branch and report it ready.",
+			`To force a full validation run anyway, re-run with --triage-override "<reason>".`,
+		}},
+	)
+	return true
+}
+
+// repoHasRequireNoMistakesWorkflow reports whether any workflow file under
+// .github/workflows/* references require-no-mistakes. Unreadable workflow
+// directories or files fail closed (true) so a required gate is never skipped.
+func repoHasRequireNoMistakesWorkflow(root string) bool {
+	dir := filepath.Join(root, ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return true
+		}
+		if strings.Contains(string(data), "require-no-mistakes") {
+			return true
+		}
+	}
+	return false
 }

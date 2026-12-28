@@ -1520,7 +1520,14 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		dispositions, err := mgr.HandleRespondWithOverrides(p.RunID, p.Step, p.Action, p.FindingIDs, p.IgnoreFindingIDs, respondInstructions(p), p.AddedFindings, p.ApprovalReason, pipeline.ResponseOptions{Origin: p.Origin, Coverage: p.Coverage, CorrectedIntent: p.CorrectedIntent})
+		var extraAuth *pipeline.ExtraFixRoundAuthorization
+		if p.ExtraFixRound != nil {
+			extraAuth = &pipeline.ExtraFixRoundAuthorization{
+				AuthorizedBy: p.ExtraFixRound.AuthorizedBy,
+				Reason:       p.ExtraFixRound.Reason,
+			}
+		}
+		dispositions, err := mgr.HandleRespondWithOverrides(p.RunID, p.Step, p.Action, p.FindingIDs, p.IgnoreFindingIDs, respondInstructions(p), p.AddedFindings, p.ApprovalReason, pipeline.ResponseOptions{Origin: p.Origin, Coverage: p.Coverage, CorrectedIntent: p.CorrectedIntent, ExtraFixRound: extraAuth})
 		if err != nil {
 			// A refused fix response is the caller's input to fix, not a
 			// transport failure: the gate is still parked. Report it as a
@@ -1532,7 +1539,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 			}
 			return nil, err
 		}
-		return &ipc.RespondResult{OK: true, Fixed: dispositions.Fixed, Ignored: dispositions.Ignored, Kept: dispositions.Kept}, nil
+		return &ipc.RespondResult{OK: true, Fixed: dispositions.Fixed, Ignored: dispositions.Ignored, Kept: dispositions.Kept, ExtraFixRound: reviewExtraFixRoundToInfo(dispositions.ExtraFixRound)}, nil
 	})
 
 	srv.Handle(ipc.MethodAnswerReview, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -1682,6 +1689,9 @@ func runToInfo(d *db.DB, r *db.Run, steps []*db.StepResult) *ipc.RunInfo {
 	if link, err := d.GetRunRetryBySource(r.ID); err == nil && link != nil {
 		info.RetriedBy = link.RunID
 	}
+	if extra, err := d.GetReviewExtraFixRound(r.ID); err == nil && extra != nil {
+		info.ReviewExtraFixRound = reviewExtraFixRoundToInfo(extra)
+	}
 	if len(steps) > 0 {
 		info.Steps = make([]ipc.StepResultInfo, 0, len(steps))
 		for _, s := range steps {
@@ -1751,4 +1761,16 @@ func stepToInfo(d *db.DB, s *db.StepResult) ipc.StepResultInfo {
 		}
 	}
 	return info
+}
+
+func reviewExtraFixRoundToInfo(rec *db.ReviewExtraFixRound) *ipc.ReviewExtraFixRoundInfo {
+	if rec == nil {
+		return nil
+	}
+	return &ipc.ReviewExtraFixRoundInfo{
+		AuthorizedBy: rec.AuthorizedBy,
+		Reason:       rec.Reason,
+		FindingIDs:   append([]string(nil), rec.FindingIDs...),
+		AuthorizedAt: rec.AuthorizedAt,
+	}
 }

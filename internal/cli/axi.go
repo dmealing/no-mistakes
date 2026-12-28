@@ -234,7 +234,7 @@ func runAxiHome(cmd *cobra.Command) error {
 			gated = true
 			gatedOnAnswers = pipeline.HasUnansweredReviewQuestion(gate.FindingsJSON)
 			gatedOnCoverage = pipeline.CanContinueReviewCoverage(types.StepName(gate.Name), gate.FindingsJSON)
-			fields = append(fields, gateFields(gate)...)
+			fields = append(fields, gateFieldsForRunWithExtra(gate, "", rv.ReviewExtraFixRound != nil)...)
 		}
 	} else if otherActive != nil {
 		steps, _ := env.d.GetStepsByRun(otherActive.ID)
