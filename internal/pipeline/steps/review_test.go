@@ -642,8 +642,8 @@ func TestReviewStep_FixMode(t *testing.T) {
 	if !strings.Contains(ag.calls[1].Prompt, "challenges the author's deliberate intent") {
 		t.Error("expected review prompt action to cover intent-challenging scenarios")
 	}
-	if !strings.Contains(ag.calls[1].Prompt, `"ask-user"`) {
-		t.Error("expected review prompt to include ask-user action for ambiguous findings")
+	if !strings.Contains(ag.calls[1].Prompt, `When in doubt, ask whether the smallest fix would change what the user asked for, remove something they chose, or touch security, money, privacy or stored data. If yes, use "ask-user". If no, use "auto-fix".`) {
+		t.Error("expected review prompt to ask the user about a doubtful finding only when the answer matters")
 	}
 	if !strings.Contains(ag.calls[1].Prompt, "inspect surrounding code, call sites, shared helpers, tests, and invariants") {
 		t.Error("expected review prompt to allow surrounding-code inspection for root cause")

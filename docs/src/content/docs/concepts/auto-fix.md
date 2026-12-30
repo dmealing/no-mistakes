@@ -65,7 +65,7 @@ Repo config overlays global core-step limits field by field - you can set `auto_
 Agent-driven findings now use an `action` field instead of `requires_human_review`:
 
 - `auto-fix` - objective issues that can be fixed automatically
-- `ask-user` - intent-sensitive or ambiguous issues that pause for approval instead of entering the normal auto-fix loop
+- `ask-user` - intent-sensitive issues that pause for approval instead of entering the normal auto-fix loop; when the review agent is in doubt, it uses this action only if the smallest fix would change what the user asked for, remove something they chose, or touch security, money, privacy or stored data, and `auto-fix` otherwise
 - `no-op` - informational notes that do not need a fix; an `info` or `warning` `no-op` finding never parks a step, while an `error` parks whatever its action
 
 If an agent or integration omits `action`, no-mistakes fails closed by treating the finding as `ask-user`.
