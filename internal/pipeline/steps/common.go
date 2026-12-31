@@ -245,7 +245,8 @@ var testFindingsSchema = json.RawMessage(`{
 					"file": {"type": "string"},
 					"line": {"type": "integer"},
 					"description": {"type": "string"},
-					"action": {"type": "string", "enum": ["no-op", "auto-fix", "ask-user"]}` + fixEstimateSchemaProperties + `
+					"action": {"type": "string", "enum": ["no-op", "auto-fix", "ask-user"]}` + fixEstimateSchemaProperties + `,
+					"repaired_in_turn": {"type": "boolean", "description": "True only when you repaired this finding yourself in this turn and left the fix for no-mistakes to commit and verify"}
 				},
 				"required": ["severity", "description", "action"]
 			}
