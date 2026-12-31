@@ -40,7 +40,7 @@ func TestFixEstimateLine(t *testing.T) {
 // Finding.UnmarshalJSON copies fields explicitly, so a new field must survive
 // a round trip or it drops on every parse.
 func TestFindingRoundTripKeepsFixEstimateAndInlineFields(t *testing.T) {
-	in := Finding{ID: "r1", Severity: "info", Description: "d", Action: ActionNoOp, FixComplexity: "simple", FixLines: 3, FixFiles: 1, AppliedInline: true}
+	in := Finding{ID: "r1", Severity: "info", Description: "d", Action: ActionNoOp, FixComplexity: "simple", FixLines: 3, FixFiles: 1, AppliedInline: true, RepairedInTurn: true}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +51,33 @@ func TestFindingRoundTripKeepsFixEstimateAndInlineFields(t *testing.T) {
 	}
 	if out != in {
 		t.Fatalf("round trip lost fields: got %+v, want %+v", out, in)
+	}
+}
+
+func TestParseFindingsJSON_BaselinePassedHeadSHA(t *testing.T) {
+	in := Findings{
+		Summary:               "ok",
+		TestedHeadSHA:         "aaaa1111",
+		BaselinePassedHeadSHA: "bbbb2222",
+	}
+	raw, err := MarshalFindingsJSON(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := ParseFindingsJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.TestedHeadSHA != "aaaa1111" || out.BaselinePassedHeadSHA != "bbbb2222" {
+		t.Fatalf("round trip = (%q, %q), want (%q, %q)", out.TestedHeadSHA, out.BaselinePassedHeadSHA, "aaaa1111", "bbbb2222")
+	}
+
+	legacy, err := ParseFindingsJSON(`{"findings":[],"summary":"ok","tested_head_sha":"aaaa1111"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.TestedHeadSHA != "aaaa1111" || legacy.BaselinePassedHeadSHA != "" {
+		t.Fatalf("legacy parse = (%q, %q), want (%q, empty)", legacy.TestedHeadSHA, legacy.BaselinePassedHeadSHA, "aaaa1111")
 	}
 }
 

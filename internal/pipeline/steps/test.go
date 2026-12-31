@@ -284,10 +284,16 @@ Previous test findings to address:
 	// it always equals the head the evidence turn validates; the evidence
 	// rules still compare the two rather than assume it.
 	var baselineHead string
+	// baselinePassedHead is the commit on which the configured checks passed
+	// in this round (either initially, via a passing reuse, or on the rerun
+	// after an evidence-turn commit). Kept separate from TestedHeadSHA so
+	// live-validation attestation stays bound to the head the scenarios ran at.
+	var baselinePassedHead string
 	if testCmd != "" || len(sctx.Config.CommandOverrides["test"].Additional) > 0 {
 		if priorRound, cachedResults, ok := reusablePassingTestBaseline(sctx, testCmd, startHead, repairCut); ok {
 			sctx.Log(fmt.Sprintf("skipping configured test command: HEAD %s already passed in round %d with clean working tree", shortObjectID(sctx.Run.HeadSHA), priorRound))
 			baselineHead = sctx.Run.HeadSHA
+			baselinePassedHead = sctx.Run.HeadSHA
 			baselineResults = cachedResults
 			baselineExitCode = 0
 			for _, result := range baselineResults {
@@ -331,6 +337,9 @@ Previous test findings to address:
 			baselineSummary = baseline.summary
 			baselineExitCode = baseline.exitCode
 			attributionSection = baseline.attribution
+			if len(baselineResults) > 0 && baselineExitCode == 0 {
+				baselinePassedHead = baselineHead
+			}
 			for _, result := range baselineResults {
 				tested = append(tested, result.Command)
 			}
@@ -343,9 +352,10 @@ Previous test findings to address:
 	if testCmd != "" && baselineExitCode == 0 && sctx.Config.Test.SkipLiveEvidence {
 		sctx.Log("baseline tests passed; live evidence disabled by test.live_evidence=false")
 		findings := Findings{
-			Summary:       fmt.Sprintf("configured test command passed; live evidence disabled by test.live_evidence=false: `%s`", testCmd),
-			Tested:        tested,
-			TestedHeadSHA: sctx.Run.HeadSHA,
+			Summary:               fmt.Sprintf("configured test command passed; live evidence disabled by test.live_evidence=false: `%s`", testCmd),
+			Tested:                tested,
+			TestedHeadSHA:         sctx.Run.HeadSHA,
+			BaselinePassedHeadSHA: baselinePassedHead,
 		}
 		findings.Items = unselectedTestFindings(sctx, nil, true)
 		needsApproval := hasBlockingFindings(findings.Items)
@@ -487,6 +497,7 @@ Rules:
 - Do NOT report passing tests (whether existing or new), test counts, coverage summaries, or other non-actionable information.
 - Never add a finding that only restates that scenarios were untested or that live validation could not run (for example because it needs paid spend, hardware, or a production service): that belongs in each scenario's reason and in the verdict, and repeating it as a finding parks the step a second time for the same fact.
 - Never report a finding for a problem you already fixed and verified in this turn; describe the fix in testing_summary instead.
+- If you still report a finding for a failure you already repaired in this turn, set "repaired_in_turn": true on that finding; leave it false or omitted for anything still unresolved or requiring a human decision.
 - A check you ran on the base commit, or before your fix, to reproduce a problem is not a scenario result: never record such a pre-fix reproduction as a "fail" scenario.
 - If every scenario passes and there are no issues, return an empty findings array.
 - Set action to "ask-user" when a test failure seems desired and you question the author's intent of having the test in the first place. Set action to "auto-fix" for objective failures that can be safely fixed. Set action to "no-op" for informational notes.
@@ -535,7 +546,8 @@ Rules:
 	// edit after its last scenario. So a head that carries those edits is
 	// never attested as live-validated; the attestation drops live_validation
 	// once the run head moves past this one.
-	findings.TestedHeadSHA = sctx.Run.HeadSHA
+	preEvidenceHead := sctx.Run.HeadSHA
+	findings.TestedHeadSHA = preEvidenceHead
 	// The evidence turn may write a focused test or repair what it found while
 	// validating. Commit that work here, under this step's own subject. Left
 	// in the worktree, the next step's commit swept it up and published a Test
@@ -562,11 +574,21 @@ Rules:
 				Action:      types.ActionNoOp,
 				Description: fmt.Sprintf("configured test command failed (exit code %d) %s", baselineExitCode, evidenceCommitBaselineRerunNoteSuffix),
 			})
+			if len(rerun.results) > 0 {
+				baselinePassedHead = sctx.Run.HeadSHA
+			}
 		}
 		baselineFindings = rerun.findings
 		baselineSummary = rerun.summary
 		baselineExitCode = rerun.exitCode
 	}
+	findings.BaselinePassedHeadSHA = baselinePassedHead
+	evidenceRepairVerified := testCmd != "" &&
+		baselineExitCode == 0 &&
+		baselinePassedHead != "" &&
+		baselinePassedHead == sctx.Run.HeadSHA &&
+		commitHasFileChanges(sctx, preEvidenceHead, sctx.Run.HeadSHA)
+	resolveRepairedInTurnFindings(findings.Items, evidenceRepairVerified)
 	findings.Items = append(baselineFindings, findings.Items...)
 	if baselineSummary != "" {
 		findings.Summary = strings.TrimSpace(strings.Join([]string{baselineSummary, findings.Summary}, "\n"))
@@ -685,6 +707,7 @@ func parseTestAnalyzerOutput(result *agent.Result) (Findings, error) {
 		}
 	}
 	findings.UnvalidatedSinceSHA = ""
+	findings.BaselinePassedHeadSHA = ""
 	return findings, nil
 }
 
@@ -1117,9 +1140,11 @@ func answeredTestGate(sctx *pipeline.StepContext) Findings {
 //   - HEAD did not move during the fix round (sctx.Run.HeadSHA == startHead
 //     and matches live `git rev-parse HEAD`);
 //   - the working tree is clean (`git status --porcelain` is empty);
-//   - a prior round of this step in this run recorded TestedHeadSHA == HEAD,
-//     ran the exact same configured command (and any machine-local additional
-//     checks), and passed without any subsequent test-command failure.
+//   - a prior round of this step in this run recorded BaselinePassedHeadSHA ==
+//     HEAD (or, for older records without that field, TestedHeadSHA == HEAD
+//     without an evidence-commit baseline-rerun note), ran the exact same
+//     configured command (and any machine-local additional checks), and passed
+//     without any subsequent test-command failure.
 //
 // Any error reading git state or round history fails closed so the configured
 // test command still runs.
@@ -1170,13 +1195,18 @@ func reusablePassingTestBaseline(sctx *pipeline.StepContext, testCmd, startHead 
 		if hasTestBudgetCut(recorded.Items) {
 			continue
 		}
-		// When baseline failed before an evidence-turn commit and only passed
-		// on re-run after that commit, TestedHeadSHA names the pre-commit head
-		// where the command failed.
-		if hasEvidenceCommitBaselineRerunNote(recorded.Items) {
-			continue
+		passedHead := strings.TrimSpace(recorded.BaselinePassedHeadSHA)
+		if passedHead == "" {
+			// Legacy records predating BaselinePassedHeadSHA record only
+			// TestedHeadSHA. When baseline failed before an evidence-turn
+			// commit and only passed on re-run after that commit, TestedHeadSHA
+			// names the pre-commit head where the command failed.
+			if hasEvidenceCommitBaselineRerunNote(recorded.Items) {
+				continue
+			}
+			passedHead = strings.TrimSpace(recorded.TestedHeadSHA)
 		}
-		if strings.TrimSpace(recorded.TestedHeadSHA) != headSHA {
+		if passedHead != headSHA {
 			continue
 		}
 		if !testedIncludesAllChecks(recorded.Tested, checks) {
@@ -1188,6 +1218,45 @@ func reusablePassingTestBaseline(sctx *pipeline.StepContext, testCmd, startHead 
 }
 
 const evidenceCommitBaselineRerunNoteSuffix = "before the evidence turn's changes and passed when re-run on the committed head"
+
+// commitHasFileChanges reports whether the diff from beforeSHA to afterSHA
+// changes at least one tracked file. Any git error fails closed (returns
+// false), and an empty commit (such as `git commit --allow-empty`) returns
+// false.
+func commitHasFileChanges(sctx *pipeline.StepContext, beforeSHA, afterSHA string) bool {
+	if sctx == nil || beforeSHA == "" || afterSHA == "" || beforeSHA == afterSHA {
+		return false
+	}
+	out, err := stepGitRunRaw(sctx, "diff", "--name-only", beforeSHA, afterSHA)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(out) != ""
+}
+
+// resolveRepairedInTurnFindings converts an evidence-turn finding marked
+// RepairedInTurn into a non-blocking info/no-op note only when verified is
+// true (its repair is in a non-empty commit made in this round and the full
+// configured test command then passed on that commit) and the finding is not
+// ask-user. Otherwise the claim is cleared and the finding blocks as today.
+func resolveRepairedInTurnFindings(items []Finding, verified bool) {
+	for i := range items {
+		item := &items[i]
+		if !item.RepairedInTurn {
+			continue
+		}
+		if !verified ||
+			item.ActionOrDefault() == types.ActionAskUser ||
+			item.Category == types.FindingCategoryTestCommand ||
+			item.Category == types.FindingCategoryTestVerdict ||
+			slices.Contains(testBudgetCutIDs, item.ID) {
+			item.RepairedInTurn = false
+			continue
+		}
+		item.Severity = types.FindingSeverityInfo
+		item.Action = types.ActionNoOp
+	}
+}
 
 func hasTestCommandFailure(items []Finding) bool {
 	for _, item := range items {
